@@ -15,7 +15,6 @@ function ColumnMapping({ dataset, roleOptions, onSave }) {
 
   const used = Object.values(edits).filter(Boolean);
   const repeated = used.filter((role, i) => used.indexOf(role) !== i);
-
   const changed = dataset.columns.some(
     (column) => (column.role || "") !== (edits[column.name] || "")
   );
@@ -33,18 +32,32 @@ function ColumnMapping({ dataset, roleOptions, onSave }) {
     }
   };
 
-  const confidenceClass = (value) =>
-    value >= 0.8 ? "pill good" : value >= 0.5 ? "pill ok" : "pill low";
+  const tone = (value) => (value >= 0.8 ? "good" : value >= 0.5 ? "ok" : "low");
 
   return (
-    <div className="section">
-      <h2>Column Mapping</h2>
+    <div>
+      <div className="section-head">
+        <p className="muted">
+          {dataset.roles_confirmed
+            ? "Confirmed. The dashboard and Ask Hisaab use these meanings."
+            : "Hisaab guessed what each column means. Check them and confirm."}
+        </p>
+        <button
+          className={`btn ${changed || !dataset.roles_confirmed ? "primary" : ""}`}
+          onClick={save}
+          disabled={saving || repeated.length > 0 || (!changed && dataset.roles_confirmed)}
+        >
+          <i className="ti ti-check" aria-hidden="true" />
+          {saving ? "Saving…" : changed ? "Save mapping" : dataset.roles_confirmed ? "Confirmed" : "Confirm mapping"}
+        </button>
+      </div>
 
-      <p className="muted">
-        {dataset.roles_confirmed
-          ? "Confirmed. Hisaab uses these meanings for the dashboard and the Copilot."
-          : "Hisaab guessed what each column means. Please check and confirm."}
-      </p>
+      {repeated.length > 0 && (
+        <p className="error-text">
+          Each meaning can be used for one column only. Repeated:{" "}
+          {[...new Set(repeated)].join(", ")}
+        </p>
+      )}
 
       <div className="table-wrap">
         <table>
@@ -60,16 +73,19 @@ function ColumnMapping({ dataset, roleOptions, onSave }) {
           <tbody>
             {dataset.columns.map((column) => (
               <tr key={column.name}>
-                <td><strong>{column.name}</strong></td>
-                <td className="muted">{column.samples.join(", ")}</td>
+                <td className="strong">{column.name}</td>
+                <td className="muted truncate" title={column.samples.join(", ")}>
+                  {column.samples.join(", ")}
+                </td>
                 <td>
                   <select
+                    aria-label={`Meaning of ${column.name}`}
                     value={edits[column.name] || ""}
                     onChange={(e) =>
                       setEdits({ ...edits, [column.name]: e.target.value })
                     }
                   >
-                    <option value="">(not used)</option>
+                    <option value="">Not used</option>
                     {roleOptions.map((option) => (
                       <option key={option.role} value={option.role}>
                         {option.label}
@@ -79,37 +95,17 @@ function ColumnMapping({ dataset, roleOptions, onSave }) {
                 </td>
                 <td>
                   {column.role && (
-                    <span className={confidenceClass(column.confidence)}>
+                    <span className={`pill ${tone(column.confidence)}`}>
                       {Math.round(column.confidence * 100)}%
                     </span>
                   )}
                 </td>
-                <td className="muted">{column.reason}</td>
+                <td className="muted small">{column.reason}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-
-      {repeated.length > 0 && (
-        <p className="warning">
-          Each meaning can be used for one column only. Repeated:{" "}
-          {[...new Set(repeated)].join(", ")}
-        </p>
-      )}
-
-      <button
-        onClick={save}
-        disabled={saving || repeated.length > 0}
-      >
-        {saving
-          ? "Saving..."
-          : changed
-          ? "Save mapping"
-          : dataset.roles_confirmed
-          ? "Mapping confirmed"
-          : "Confirm mapping"}
-      </button>
     </div>
   );
 }

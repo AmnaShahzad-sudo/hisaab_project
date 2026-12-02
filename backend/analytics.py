@@ -105,6 +105,52 @@ def apply_filters(s, start=None, end=None, product=None, category=None):
     return filtered, (", ".join(parts) if parts else None)
 
 
+def compare_previous(s, start=None, end=None, product=None, category=None):
+    """
+    Compare the selected date range with the period of the same length just
+    before it (same product/category filter). Returns None when there is no
+    date filter, no date column, or no rows in the previous period.
+    """
+    if not (start or end) or not s.has("date") or not s.frame["date"].notna().any():
+        return None
+
+    first = s.frame["date"].min().normalize()
+    last = s.frame["date"].max().normalize()
+    cur_start = pd.Timestamp(start) if start else first
+    cur_end = pd.Timestamp(end) if end else last
+    days = (cur_end - cur_start).days + 1
+    prev_end = cur_start - pd.Timedelta(days=1)
+    prev_start = prev_end - pd.Timedelta(days=days - 1)
+
+    current, _ = apply_filters(s, cur_start.strftime("%Y-%m-%d"),
+                               cur_end.strftime("%Y-%m-%d"), product, category)
+    previous, _ = apply_filters(s, prev_start.strftime("%Y-%m-%d"),
+                                prev_end.strftime("%Y-%m-%d"), product, category)
+    if previous.frame.empty:
+        return None
+
+    now, before = overview(current), overview(previous)
+
+    def change(key):
+        a, b = now[key], before[key]
+        if a is None or b is None:
+            return None
+        return {
+            "previous": b,
+            "change_pct": None if b == 0 else round((a - b) / abs(b) * 100, 1),
+        }
+
+    return {
+        "previous_range": {
+            "start": prev_start.strftime("%Y-%m-%d"),
+            "end": prev_end.strftime("%Y-%m-%d"),
+        },
+        "total_sales": change("total_sales"),
+        "total_quantity": change("total_quantity"),
+        "average_price": change("average_price"),
+    }
+
+
 def _num(value, digits=2):
     if value is None or pd.isna(value):
         return None

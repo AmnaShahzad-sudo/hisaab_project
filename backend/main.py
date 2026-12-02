@@ -379,12 +379,20 @@ def filter_options(dataset_id: Optional[int] = None):
 def analytics_endpoint(
     dataset_id: Optional[int] = None, filters: Filters = Depends()
 ):
-    dataset, source, s = _standardized(dataset_id)
-    s, applied = filters.apply(s)
+    dataset, source, all_rows = _standardized(dataset_id)
+    s, applied = filters.apply(all_rows)
+    comparison = analytics.compare_previous(
+        all_rows,
+        start=filters.start.isoformat() if filters.start else None,
+        end=filters.end.isoformat() if filters.end else None,
+        product=filters.product,
+        category=filters.category,
+    )
     return {
         "dataset_id": dataset["id"],
         "source": source,
         "filter": applied,
+        "comparison": comparison,
         **analytics.overview(s),
     }
 
