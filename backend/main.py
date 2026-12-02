@@ -1,877 +1,364 @@
-from fastapi import FastAPI, UploadFile, File
-from fastapi.responses import FileResponse
-from sklearn.linear_model import LinearRegression
-from ollama import chat
-import pandas as pd
+"""
+Hisaab API.
+
+Run from the repository root:
+    uvicorn backend.main:app --reload
+(or from inside backend/:  uvicorn main:app --reload)
+
+Every uploaded file becomes a dataset with an id. All data endpoints take an
+optional `dataset_id` query parameter; without it they use the most recently
+uploaded dataset, so older frontend code keeps working.
+"""
+
 import io
-import os
+import re
+import sys
+from pathlib import Path
+
+# allow "import db" etc. whether started as backend.main or main
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from typing import Dict, Optional
+
+import pandas as pd
+from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
-
-# Local LLM used by the Copilot fallback. Override with the HISAAB_LLM_MODEL
-# environment variable, e.g. "qwen2.5:7b" or "llama3.1".
-LLM_MODEL = os.getenv("HISAAB_LLM_MODEL", "llama3.1")
-
+import analytics
+import copilot
+import db
+from cleaning import RULE_LABELS, clean_dataset
+from ingest import IngestError, read_upload
+from parsing import is_blank
+from schema_detect import ROLE_LABELS, ROLES, detect_roles
 
 app = FastAPI(title="Hisaab API")
 
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+db.init()
 
-current_file = None
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 @app.get("/")
 def home():
+    return {"message": "Hisaab backend is running!"}
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def resolve_dataset(dataset_id: Optional[int]):
+    if dataset_id is None:
+        dataset = db.latest_dataset()
+        if dataset is None:
+            raise HTTPException(404, "No data has been uploaded yet.")
+        return dataset
+    dataset = db.get_dataset(dataset_id)
+    if dataset is None:
+        raise HTTPException(404, f"Dataset {dataset_id} not found.")
+    return dataset
+
+
+def current_frame(dataset):
+    """Cleaned rows if cleaning has been run, otherwise the raw upload."""
+    if dataset["is_cleaned"]:
+        df = db.load_frame(db.clean_table(dataset["id"]))
+        if df is not None:
+            return df, "cleaned"
+    return db.load_frame(db.raw_table(dataset["id"])), "raw"
+
+
+def dataset_info(dataset):
     return {
-        "message": "Hisaab backend is running!"
+        "id": dataset["id"],
+        "name": dataset["name"],
+        "original_filename": dataset["original_filename"],
+        "rows": dataset["row_count"],
+        "columns": dataset["columns"],
+        "roles_confirmed": dataset["roles_confirmed"],
+        "is_cleaned": dataset["is_cleaned"],
+        "cleaning_summary": dataset["cleaning_summary"],
+        "ingest_info": dataset["ingest_info"],
+        "created_at": dataset["created_at"].isoformat()
+        if dataset["created_at"] else None,
     }
 
 
-# Find the latest uploaded/cleaned file
-def get_current_file():
+def json_safe_rows(df, limit):
+    head = df.head(limit).astype(object)
+    return head.where(~head.map(is_blank), "").to_dict(orient="records")
 
-    global current_file
 
-    # If current_file is already available
-    if current_file is not None and os.path.exists(current_file):
-        return current_file
-
-    # Look for cleaned files first
-    processed_folder = "data/processed"
-
-    if os.path.exists(processed_folder):
-
-        cleaned_files = [
-            os.path.join(processed_folder, file)
-            for file in os.listdir(processed_folder)
-            if file.endswith(".csv")
-        ]
-
-        if cleaned_files:
-            latest_file = max(
-                cleaned_files,
-                key=os.path.getmtime
-            )
-
-            current_file = latest_file
-
-            return current_file
-
-    # If no cleaned file exists, look for raw files
-    raw_folder = "data/raw"
-
-    if os.path.exists(raw_folder):
-
-        raw_files = [
-            os.path.join(raw_folder, file)
-            for file in os.listdir(raw_folder)
-            if file.endswith(".csv")
-            or file.endswith(".xlsx")
-        ]
-
-        if raw_files:
-            latest_file = max(
-                raw_files,
-                key=os.path.getmtime
-            )
-
-            current_file = latest_file
-
-            return current_file
-
-    return None
+# ---------------------------------------------------------------- datasets
 
 
 @app.post("/upload")
 async def upload_file(file: UploadFile = File(...)):
-
-    global current_file
-
     contents = await file.read()
+    if len(contents) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File is larger than 20 MB.")
 
-    if file.filename.endswith(".csv"):
-        df = pd.read_csv(
-            io.BytesIO(contents)
-        )
+    filename = Path(file.filename or "upload.csv").name
+    try:
+        df, ingest_info = read_upload(contents, filename)
+    except IngestError as error:
+        raise HTTPException(400, str(error))
 
-    elif file.filename.endswith(".xlsx"):
-        df = pd.read_excel(
-            io.BytesIO(contents)
-        )
+    columns = detect_roles(df)
 
-    else:
-        return {
-            "error": "Only CSV and Excel files are allowed."
+    dataset_id = db.create_dataset(
+        name=Path(filename).stem,
+        original_filename=filename,
+        file_path="",  # set below once we know the id
+        row_count=len(df),
+        columns=columns,
+        ingest_info=ingest_info,
+    )
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename)
+    save_path = db.UPLOAD_DIR / f"{dataset_id}_{safe_name}"
+    save_path.write_bytes(contents)
+    db.update_dataset(dataset_id, file_path=str(save_path))
+    db.save_frame(df, db.raw_table(dataset_id))
+
+    return dataset_info(db.get_dataset(dataset_id))
+
+
+@app.get("/datasets")
+def list_datasets():
+    return [
+        {
+            "id": d["id"],
+            "name": d["name"],
+            "original_filename": d["original_filename"],
+            "rows": d["row_count"],
+            "roles_confirmed": d["roles_confirmed"],
+            "is_cleaned": d["is_cleaned"],
+            "created_at": d["created_at"].isoformat() if d["created_at"] else None,
         }
-
-    save_path = os.path.join(
-        "data",
-        "raw",
-        file.filename
-    )
-
-    current_file = save_path
-
-    with open(save_path, "wb") as f:
-        f.write(contents)
-
-    return {
-        "filename": file.filename,
-        "rows": len(df),
-        "columns": list(df.columns),
-        "saved_to": save_path
-    }
+        for d in db.list_datasets()
+    ]
 
 
-@app.get("/check-data")
-def check_data():
-
-    file_path = "data/raw/test_sales.csv"
-
-    df = pd.read_csv(file_path)
-
-    return {
-        "rows": len(df),
-        "columns": list(df.columns),
-        "missing_values": df.isnull().sum().to_dict(),
-        "duplicate_rows": int(
-            df.duplicated().sum()
-        ),
-        "data_types": df.dtypes.astype(str).to_dict()
-    }
+@app.get("/datasets/{dataset_id}")
+def get_dataset(dataset_id: int):
+    return dataset_info(resolve_dataset(dataset_id))
 
 
-@app.get("/clean-data")
-def clean_data():
+@app.delete("/datasets/{dataset_id}")
+def delete_dataset(dataset_id: int):
+    if not db.delete_dataset(dataset_id):
+        raise HTTPException(404, f"Dataset {dataset_id} not found.")
+    return {"deleted": dataset_id}
 
-    global current_file
 
-    current_file = get_current_file()
+@app.get("/roles")
+def list_roles():
+    """Roles the mapping screen can offer, with friendly labels."""
+    return [{"role": r, "label": ROLE_LABELS[r]} for r in ROLES]
 
-    if current_file is None:
-        return {
-            "error": "No file has been uploaded yet."
-        }
 
-    if current_file.endswith(".csv"):
-        df = pd.read_csv(current_file)
+@app.put("/datasets/{dataset_id}/roles")
+def update_roles(
+    dataset_id: int,
+    roles: Dict[str, Optional[str]] = Body(
+        ..., embed=True,
+        examples=[{"Tareekh": "date", "Cheez": "product", "Notes": None}],
+    ),
+):
+    """User confirms or corrects the detected column roles."""
+    dataset = resolve_dataset(dataset_id)
+    names = {c["name"] for c in dataset["columns"]}
 
-    else:
-        df = pd.read_excel(current_file)
+    unknown_cols = set(roles) - names
+    if unknown_cols:
+        raise HTTPException(400, f"Unknown columns: {sorted(unknown_cols)}")
+    bad_roles = {r for r in roles.values() if r is not None and r not in ROLES}
+    if bad_roles:
+        raise HTTPException(400, f"Unknown roles: {sorted(bad_roles)}")
 
-    original_rows = len(df)
+    columns = []
+    for c in dataset["columns"]:
+        c = dict(c)
+        if c["name"] in roles:
+            new_role = roles[c["name"]]
+            if new_role != c["role"]:
+                c["role"] = new_role
+                c["confidence"] = 1.0 if new_role else 0.0
+                c["reason"] = "set by user"
+            elif "confirmed by user" not in (c["reason"] or ""):
+                c["reason"] = f"{c['reason']} (confirmed by user)"
+        columns.append(c)
 
-    # Count duplicate rows before cleaning
-    duplicates_removed = int(
-        df.duplicated().sum()
-    )
-
-    # Remove duplicate rows
-    df = df.drop_duplicates()
-
-    # Convert Date column into proper date format
-    invalid_dates = 0
-
-    if "Date" in df.columns:
-
-        df["Date"] = pd.to_datetime(
-            df["Date"],
-            errors="coerce"
+    used = [c["role"] for c in columns if c["role"]]
+    duplicates = {r for r in used if used.count(r) > 1}
+    if duplicates:
+        raise HTTPException(
+            400, f"Each role can be used once. Repeated: {sorted(duplicates)}"
         )
 
-        invalid_dates = int(
-            df["Date"].isnull().sum()
-        )
-
-    # Fill missing numeric values with 0
-    numeric_columns = df.select_dtypes(
-        include=["number"]
-    ).columns
-
-    for column in numeric_columns:
-
-        df[column] = df[column].fillna(0)
-
-    # Fill missing text values with Unknown
-    text_columns = df.select_dtypes(
-        include=["object", "string"]
-    ).columns
-
-    for column in text_columns:
-
-        df[column] = df[column].fillna(
-            "Unknown"
-        )
-
-    # Create cleaned file name
-    filename = os.path.basename(
-        current_file
+    # roles changed, so the old cleaned table may be wrong: clean again
+    db.update_dataset(
+        dataset_id, columns=columns, roles_confirmed=True,
+        is_cleaned=False, cleaning_summary=None,
     )
+    db.drop_table(db.clean_table(dataset_id))
+    db.replace_cleaning_log(dataset_id, [])
+    return dataset_info(db.get_dataset(dataset_id))
 
-    name, extension = os.path.splitext(
-        filename
-    )
 
-    # Prevent cleaned_cleaned_filename
-    if name.startswith("cleaned_"):
+# ---------------------------------------------------------------- cleaning
 
-        name = name.replace(
-            "cleaned_",
-            "",
-            1
-        )
 
-    output_file = os.path.join(
-        "data",
-        "processed",
-        "cleaned_" + name + ".csv"
-    )
+def _run_cleaning(dataset_id):
+    dataset = resolve_dataset(dataset_id)
+    raw = db.load_frame(db.raw_table(dataset["id"]))
+    clean, log, summary = clean_dataset(raw, dataset["columns"])
 
-    # Save cleaned dataset
-    df.to_csv(
-        output_file,
-        index=False
-    )
-
-    # Make cleaned file the current dataset
-    current_file = output_file
+    db.save_frame(clean, db.clean_table(dataset["id"]))
+    db.replace_cleaning_log(dataset["id"], log)
+    db.update_dataset(dataset["id"], is_cleaned=True, cleaning_summary=summary)
 
     return {
         "message": "Data cleaned successfully!",
-        "original_rows": original_rows,
-        "rows_after_cleaning": len(df),
-        "duplicates_removed": duplicates_removed,
-        "invalid_dates": invalid_dates,
-        "missing_values_remaining": int(
-            df.isnull().sum().sum()
-        ),
-        "saved_to": output_file
+        "dataset_id": dataset["id"],
+        **summary,
+        "rule_labels": RULE_LABELS,
     }
+
+
+@app.post("/datasets/{dataset_id}/clean")
+def clean_dataset_endpoint(dataset_id: int):
+    return _run_cleaning(dataset_id)
+
+
+@app.get("/clean-data")
+def clean_data(dataset_id: Optional[int] = None):
+    """Kept for the existing frontend button; same as POST .../clean."""
+    return _run_cleaning(resolve_dataset(dataset_id)["id"])
+
+
+@app.get("/datasets/{dataset_id}/cleaning-log")
+def cleaning_log(
+    dataset_id: int,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    resolve_dataset(dataset_id)
+    total, entries = db.get_cleaning_log(dataset_id, limit, offset)
+    for e in entries:
+        e["rule_label"] = RULE_LABELS.get(e["rule"], e["rule"])
+    return {"total": total, "entries": entries}
 
 
 @app.get("/download-cleaned-data")
-def download_cleaned_data():
-
-    current = get_current_file()
-
-    if current is None:
-        return {
-            "error": "No cleaned file is available."
-        }
-
-    # Make sure it is actually a cleaned file
-    if "processed" not in current:
-        return {
-            "error": "Please clean the data first."
-        }
-
-    if not os.path.exists(current):
-        return {
-            "error": "Cleaned file not found."
-        }
-
-    return FileResponse(
-        path=current,
-        filename="cleaned_data.csv",
-        media_type="text/csv"
+def download_cleaned_data(dataset_id: Optional[int] = None):
+    dataset = resolve_dataset(dataset_id)
+    if not dataset["is_cleaned"]:
+        raise HTTPException(400, "Please clean the data first.")
+    df = db.load_frame(db.clean_table(dataset["id"]))
+    buffer = io.StringIO()
+    df.to_csv(buffer, index=False)
+    filename = f"cleaned_{dataset['name']}.csv"
+    return Response(
+        content=buffer.getvalue().encode("utf-8-sig"),  # BOM: opens in Excel
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
-@app.get("/summary")
-def dataset_summary():
-
-    current = get_current_file()
-
-    if current is None:
-        return {
-            "error": "No file has been uploaded yet."
-        }
-
-    if current.endswith(".csv"):
-        df = pd.read_csv(current)
-
-    else:
-        df = pd.read_excel(current)
-
-    summary = {}
-
-    for column in df.columns:
-
-        summary[column] = {
-            "data_type": str(
-                df[column].dtype
-            ),
-            "missing_values": int(
-                df[column].isnull().sum()
-            ),
-            "unique_values": int(
-                df[column].nunique()
-            )
-        }
-
-    return {
-        "rows": len(df),
-        "columns": list(df.columns),
-        "summary": summary
-    }
-
-
-@app.get("/analytics")
-def analytics():
-
-    current = get_current_file()
-
-    if current is None:
-        return {
-            "error": "No file has been uploaded yet."
-        }
-
-    if current.endswith(".csv"):
-        df = pd.read_csv(current)
-
-    else:
-        df = pd.read_excel(current)
-
-    total_quantity = 0
-    total_sales = 0
-    average_price = 0
-    best_product = None
-
-    if "Quantity" in df.columns:
-
-        total_quantity = int(
-            df["Quantity"].sum()
-        )
-
-    if (
-        "Price" in df.columns
-        and "Quantity" in df.columns
-    ):
-
-        total_sales = float(
-            (
-                df["Price"]
-                * df["Quantity"]
-            ).sum()
-        )
-
-    if "Price" in df.columns:
-
-        average_price = float(
-            df["Price"].mean()
-        )
-
-    if (
-        "Product" in df.columns
-        and "Quantity" in df.columns
-    ):
-
-        product_sales = (
-            df.groupby("Product")[
-                "Quantity"
-            ].sum()
-        )
-
-        best_product = (
-            product_sales.idxmax()
-        )
-
-    return {
-        "total_quantity": total_quantity,
-        "total_sales": total_sales,
-        "average_price": average_price,
-        "best_selling_product": best_product
-    }
-
-
-@app.get("/charts")
-def chart_data():
-
-    current = get_current_file()
-
-    if current is None:
-        return {
-            "error": "No file has been uploaded yet."
-        }
-
-    if current.endswith(".csv"):
-        df = pd.read_csv(current)
-
-    else:
-        df = pd.read_excel(current)
-
-    result = {}
-
-    # Sales by product
-    if (
-        "Product" in df.columns
-        and "Quantity" in df.columns
-        and "Price" in df.columns
-    ):
-
-        product_sales = (
-            df.assign(
-                Sales=(
-                    df["Quantity"]
-                    * df["Price"]
-                )
-            )
-            .groupby("Product")[
-                "Sales"
-            ]
-            .sum()
-        )
-
-        result["sales_by_product"] = (
-            product_sales.to_dict()
-        )
-
-    # Quantity by product
-    if (
-        "Product" in df.columns
-        and "Quantity" in df.columns
-    ):
-
-        quantity_by_product = (
-            df.groupby("Product")[
-                "Quantity"
-            ]
-            .sum()
-        )
-
-        result["quantity_by_product"] = (
-            quantity_by_product.to_dict()
-        )
-
-    # Sales over time
-    if (
-        "Date" in df.columns
-        and "Quantity" in df.columns
-        and "Price" in df.columns
-    ):
-
-        df["Date"] = pd.to_datetime(
-            df["Date"],
-            errors="coerce"
-        )
-
-        df["Sales"] = (
-            df["Quantity"]
-            * df["Price"]
-        )
-
-        sales_over_time = (
-            df.dropna(
-                subset=["Date"]
-            )
-            .groupby("Date")[
-                "Sales"
-            ]
-            .sum()
-        )
-
-        result["sales_over_time"] = {
-
-            str(date.date()):
-            float(sales)
-
-            for date, sales
-            in sales_over_time.items()
-        }
-
-    return result
+# ------------------------------------------------------------ data views
 
 
 @app.get("/preview")
-def preview_data():
-
-    current = get_current_file()
-
-    if current is None:
-        return {
-            "error": "No file has been uploaded yet."
-        }
-
-    if current.endswith(".csv"):
-        df = pd.read_csv(current)
-
-    else:
-        df = pd.read_excel(current)
-
+def preview_data(dataset_id: Optional[int] = None, limit: int = Query(10, le=200)):
+    dataset = resolve_dataset(dataset_id)
+    df, source = current_frame(dataset)
     return {
-        "columns": list(
-            df.columns
-        ),
-
-        "rows": (
-            df.head(5)
-            .fillna("")
-            .to_dict(
-                orient="records"
-            )
-        )
+        "dataset_id": dataset["id"],
+        "source": source,
+        "columns": list(df.columns),
+        "rows": json_safe_rows(df, limit),
     }
 
 
 @app.get("/data-quality")
-def data_quality():
-
-    current = get_current_file()
-
-    if current is None:
-        return {
-            "error": "No file has been uploaded yet."
-        }
-
-    if current.endswith(".csv"):
-        df = pd.read_csv(current)
-
-    else:
-        df = pd.read_excel(current)
-
+def data_quality(dataset_id: Optional[int] = None):
+    dataset = resolve_dataset(dataset_id)
+    df, source = current_frame(dataset)
+    missing = df.map(is_blank)
+    roles = {c["name"]: c["role"] for c in dataset["columns"]}
     return {
-        "total_rows": len(df),
-
-        "total_columns": len(
-            df.columns
-        ),
-
-        "missing_values": int(
-            df.isnull()
-            .sum()
-            .sum()
-        ),
-
-        "duplicate_rows": int(
-            df.duplicated()
-            .sum()
-        ),
-
-        "missing_by_column": (
-            df.isnull()
-            .sum()
-            .to_dict()
-        ),
-
-        "data_types": (
-            df.dtypes
-            .astype(str)
-            .to_dict()
-        )
+        "dataset_id": dataset["id"],
+        "source": source,
+        "total_rows": int(len(df)),
+        "total_columns": int(len(df.columns)),
+        "missing_values": int(missing.sum().sum()),
+        "duplicate_rows": int(df.duplicated().sum()),
+        "missing_by_column": {c: int(v) for c, v in missing.sum().items()},
+        "data_types": df.dtypes.astype(str).to_dict(),
+        "column_roles": roles,
     }
 
+
+@app.get("/check-data")
+def check_data(dataset_id: Optional[int] = None):
+    return data_quality(dataset_id)
+
+
+@app.get("/summary")
+def dataset_summary(dataset_id: Optional[int] = None):
+    dataset = resolve_dataset(dataset_id)
+    df, source = current_frame(dataset)
+    roles = {c["name"]: c["role"] for c in dataset["columns"]}
+    return {
+        "dataset_id": dataset["id"],
+        "source": source,
+        "rows": len(df),
+        "columns": list(df.columns),
+        "summary": {
+            col: {
+                "role": roles.get(col),
+                "data_type": str(df[col].dtype),
+                "missing_values": int(df[col].map(is_blank).sum()),
+                "unique_values": int(df[col].nunique()),
+            }
+            for col in df.columns
+        },
+    }
+
+
+def _standardized(dataset_id):
+    dataset = resolve_dataset(dataset_id)
+    df, source = current_frame(dataset)
+    return dataset, source, analytics.standardize(df, dataset["columns"])
+
+
+@app.get("/analytics")
+def analytics_endpoint(dataset_id: Optional[int] = None):
+    dataset, source, s = _standardized(dataset_id)
+    return {"dataset_id": dataset["id"], "source": source, **analytics.overview(s)}
+
+
+@app.get("/charts")
+def chart_data(dataset_id: Optional[int] = None):
+    dataset, source, s = _standardized(dataset_id)
+    return {"dataset_id": dataset["id"], "source": source, **analytics.charts(s)}
 
 
 @app.post("/copilot")
-def copilot(question: str):
-
-    current = get_current_file()
-
-    if current is None:
-        return {"error": "No data has been uploaded yet."}
-
-    # Load uploaded file
-    if current.endswith(".csv"):
-        df = pd.read_csv(current)
-    else:
-        df = pd.read_excel(current)
-
-    # Calculate sales
-    if "Price" in df.columns and "Quantity" in df.columns:
-        df["Sales"] = df["Price"] * df["Quantity"]
-
-    # Convert dates
-    if "Date" in df.columns:
-        df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-
-    data_summary = {}
-
-    # Total quantity
-    if "Quantity" in df.columns:
-        data_summary["total_quantity"] = int(df["Quantity"].sum())
-
-    # Total sales
-    if "Sales" in df.columns:
-        data_summary["total_sales"] = float(df["Sales"].sum())
-
-    # Average price
-    if "Price" in df.columns:
-        data_summary["average_price"] = float(df["Price"].mean())
-
-    # Quantity by product
-    if "Product" in df.columns and "Quantity" in df.columns:
-
-        quantity_by_product = df.groupby("Product")["Quantity"].sum()
-
-        data_summary["quantity_by_product"] = quantity_by_product.to_dict()
-
-        data_summary["best_selling_product"] = (
-            quantity_by_product.idxmax()
-        )
-
-        data_summary["best_selling_quantity"] = int(
-            quantity_by_product.max()
-        )
-
-    # Revenue by product
-    if "Product" in df.columns and "Sales" in df.columns:
-
-        sales_by_product = df.groupby("Product")["Sales"].sum()
-
-        data_summary["sales_by_product"] = sales_by_product.to_dict()
-
-        data_summary["highest_revenue_product"] = (
-            sales_by_product.idxmax()
-        )
-
-        data_summary["highest_revenue_amount"] = float(
-            sales_by_product.max()
-        )
-
-        data_summary["lowest_revenue_product"] = (
-            sales_by_product.idxmin()
-        )
-
-        data_summary["lowest_revenue_amount"] = float(
-            sales_by_product.min()
-        )
-
-    # Sales by month
-    if "Date" in df.columns and "Sales" in df.columns:
-
-        df["Month"] = df["Date"].dt.strftime("%B %Y")
-
-        monthly_sales = (
-            df.dropna(subset=["Date"])
-            .groupby("Month")["Sales"]
-            .sum()
-        )
-
-        data_summary["sales_by_month"] = (
-            monthly_sales.to_dict()
-        )
-
-    question_lower = question.lower().strip()
-
-    def reply(answer, calculation):
-        # "calculation" tells the user how the number was produced (traceability)
-        return {
-            "question": question,
-            "answer": answer,
-            "calculation": calculation,
-            "source": "rule",
-        }
-
-    def missing(what):
-        return reply(
-            f"I can't answer that because your data has no {what}.",
-            f"Needed {what}, which was not found in the uploaded file.",
-        )
-
-    def has_any(words):
-        return any(word in question_lower for word in words)
-
-    quantity_by_product = data_summary.get("quantity_by_product", {})
-    sales_by_product = data_summary.get("sales_by_product", {})
-
-    # Find a product named in the question (longest name first, so
-    # "Shirt XL" wins over "Shirt")
-    product = None
-    for name in sorted(
-        set(quantity_by_product) | set(sales_by_product),
-        key=lambda n: len(str(n)),
-        reverse=True,
-    ):
-        if str(name).lower() in question_lower:
-            product = name
-            break
-
-    # Which measure is the user asking about?
-    asks_quantity = has_any(
-        ["quantity", "units", "unit ", "pieces", "how many", "items sold"]
-    )
-    asks_money = has_any(
-        ["sales", "revenue", "money", "made", "earn", "generate",
-         "income", "how much did i sell", "rs.", "pkr"]
-    )
-    asks_percent = has_any(["percent", "%", "share", "proportion"])
-
-    # 1. Percentage share of one product (quantity or sales)
-    if asks_percent and product is not None:
-
-        if asks_money and not asks_quantity:
-            if product not in sales_by_product or not data_summary.get("total_sales"):
-                return missing("Price and Quantity columns to calculate sales")
-            amount = sales_by_product[product]
-            total = data_summary["total_sales"]
-            return reply(
-                f"{product} contributed {amount / total * 100:.2f}% "
-                f"of your total sales.",
-                f"Sales of {product} (Rs. {amount:,.0f}) / total sales "
-                f"(Rs. {total:,.0f}) x 100, where sales = Price x Quantity.",
-            )
-
-        if product not in quantity_by_product or not data_summary.get("total_quantity"):
-            return missing("Quantity column")
-        quantity = quantity_by_product[product]
-        total = data_summary["total_quantity"]
-        return reply(
-            f"{product} contributed {quantity / total * 100:.2f}% "
-            f"of your total quantity sold.",
-            f"Units of {product} ({int(quantity)}) / total units "
-            f"({total}) x 100.",
-        )
-
-    # 2. Sales for a specific month
-    if has_any(["sell", "sold", "sales", "revenue"]):
-        for month, amount in data_summary.get("sales_by_month", {}).items():
-            if month.lower() in question_lower:
-                return reply(
-                    f"Your total sales for {month} were Rs. {amount:,.0f}.",
-                    f"Sum of Price x Quantity for all rows dated in {month}.",
-                )
-
-    # 3. A question about one specific product
-    if product is not None:
-
-        if asks_quantity or not asks_money:
-            if product in quantity_by_product:
-                quantity = quantity_by_product[product]
-                return reply(
-                    f"You sold {int(quantity)} units of {product}.",
-                    f"Sum of Quantity for rows where Product = {product}.",
-                )
-
-        if product in sales_by_product:
-            amount = sales_by_product[product]
-            return reply(
-                f"{product} made Rs. {amount:,.0f} in sales.",
-                f"Sum of Price x Quantity for rows where Product = {product}.",
-            )
-
-        return missing("Quantity or Price column for products")
-
-    # 4. Average price
-    if has_any(["average price", "average cost", "avg price", "mean price"]):
-        if "average_price" not in data_summary:
-            return missing("Price column")
-        return reply(
-            f"The average price is Rs. {data_summary['average_price']:,.2f}.",
-            "Mean of the Price column across all rows.",
-        )
-
-    # 5. Lowest revenue product
-    if has_any(["lowest revenue", "least revenue", "lowest sales",
-                "least sales", "least money", "worst selling",
-                "worst-selling"]):
-        if "lowest_revenue_product" not in data_summary:
-            return missing("Product, Price and Quantity columns")
-        return reply(
-            f"{data_summary['lowest_revenue_product']} had the lowest sales "
-            f"revenue, with Rs. {data_summary['lowest_revenue_amount']:,.0f}.",
-            "Sales (Price x Quantity) summed per product; smallest total.",
-        )
-
-    # 6. Highest revenue product
-    if has_any(["most money", "most revenue", "highest revenue",
-                "made the most", "highest sales", "most sales"]):
-        if "highest_revenue_product" not in data_summary:
-            return missing("Product, Price and Quantity columns")
-        return reply(
-            f"{data_summary['highest_revenue_product']} made the most money, "
-            f"with Rs. {data_summary['highest_revenue_amount']:,.0f} in sales.",
-            "Sales (Price x Quantity) summed per product; largest total.",
-        )
-
-    # 7. Most units sold
-    if has_any(["sold the most", "sold most", "most units", "best selling",
-                "best-selling", "highest quantity",
-                "highest number of units", "most popular"]):
-        if "best_selling_product" not in data_summary:
-            return missing("Product and Quantity columns")
-        return reply(
-            f"{data_summary['best_selling_product']} sold the most, with "
-            f"{data_summary['best_selling_quantity']} units sold.",
-            "Quantity summed per product; largest total.",
-        )
-
-    # 8. Total quantity sold
-    if has_any(["total quantity", "total units", "quantity sold",
-                "how many units did i sell", "total number of units"]):
-        if "total_quantity" not in data_summary:
-            return missing("Quantity column")
-        return reply(
-            f"You sold a total of {data_summary['total_quantity']} units.",
-            "Sum of the Quantity column across all rows.",
-        )
-
-    # 9. Total sales
-    if has_any(["total sales", "total revenue", "how much did i sell",
-                "total income"]):
-        if "total_sales" not in data_summary:
-            return missing("Price and Quantity columns to calculate sales")
-        return reply(
-            f"Your total sales are Rs. {data_summary['total_sales']:,.0f}.",
-            "Sum of Price x Quantity across all rows.",
-        )
-
-    # 10. Other questions -> local LLM through Ollama
-    prompt = f"""
-You are Hisaab, a business data assistant.
-
-Answer the user's question using ONLY the business data below.
-
-Business data:
-{data_summary}
-
-Rules:
-- Use PKR/Rs. for money.
-- Do not invent numbers.
-- Do not confuse quantity with sales amount.
-- Keep the answer short.
-- If the information is not available, say so.
-
-User question:
-{question}
-"""
-
-    try:
-        response = chat(
-            model=LLM_MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ]
-        )
-        answer = response["message"]["content"]
-
-    except Exception as error:
-        return {
-            "question": question,
-            "answer": (
-                "The AI assistant is not available right now. "
-                f"Make sure Ollama is running and the model '{LLM_MODEL}' "
-                f"is installed (ollama pull {LLM_MODEL})."
-            ),
-            "calculation": None,
-            "source": "error",
-            "detail": str(error),
-        }
-
-    return {
-        "question": question,
-        "answer": answer,
-        "calculation": "Answered by the AI model from the data summary; "
-                       "not checked by a rule.",
-        "source": "llm",
-    }
+def copilot_endpoint(question: str, dataset_id: Optional[int] = None):
+    dataset, source, s = _standardized(dataset_id)
+    result = copilot.answer(question, s)
+    result["dataset_id"] = dataset["id"]
+    result["data_source"] = source
+    return result
