@@ -1,11 +1,15 @@
 from fastapi import FastAPI, UploadFile, File
 from fastapi.responses import FileResponse
+from sklearn.linear_model import LinearRegression
+from ollama import chat
 import pandas as pd
 import io
 import os
 from fastapi.middleware.cors import CORSMiddleware
 
+
 app = FastAPI(title="Hisaab API")
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -14,6 +18,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 current_file = None
 
@@ -556,4 +561,372 @@ def data_quality():
             .astype(str)
             .to_dict()
         )
+    }
+
+
+
+@app.post("/copilot")
+def copilot(question: str):
+
+    current = get_current_file()
+
+    if current is None:
+        return {"error": "No data has been uploaded yet."}
+
+    # Load uploaded file
+    if current.endswith(".csv"):
+        df = pd.read_csv(current)
+    else:
+        df = pd.read_excel(current)
+
+    # Calculate sales
+    if "Price" in df.columns and "Quantity" in df.columns:
+        df["Sales"] = df["Price"] * df["Quantity"]
+
+    # Convert dates
+    if "Date" in df.columns:
+        df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+
+    data_summary = {}
+
+    # Total quantity
+    if "Quantity" in df.columns:
+        data_summary["total_quantity"] = int(df["Quantity"].sum())
+
+    # Total sales
+    if "Sales" in df.columns:
+        data_summary["total_sales"] = float(df["Sales"].sum())
+
+    # Average price
+    if "Price" in df.columns:
+        data_summary["average_price"] = float(df["Price"].mean())
+
+    # Quantity by product
+    if "Product" in df.columns and "Quantity" in df.columns:
+
+        quantity_by_product = df.groupby("Product")["Quantity"].sum()
+
+        data_summary["quantity_by_product"] = quantity_by_product.to_dict()
+
+        data_summary["best_selling_product"] = (
+            quantity_by_product.idxmax()
+        )
+
+        data_summary["best_selling_quantity"] = int(
+            quantity_by_product.max()
+        )
+
+    # Revenue by product
+    if "Product" in df.columns and "Sales" in df.columns:
+
+        sales_by_product = df.groupby("Product")["Sales"].sum()
+
+        data_summary["sales_by_product"] = sales_by_product.to_dict()
+
+        data_summary["highest_revenue_product"] = (
+            sales_by_product.idxmax()
+        )
+
+        data_summary["highest_revenue_amount"] = float(
+            sales_by_product.max()
+        )
+
+        data_summary["lowest_revenue_product"] = (
+            sales_by_product.idxmin()
+        )
+
+        data_summary["lowest_revenue_amount"] = float(
+            sales_by_product.min()
+        )
+
+    # Sales by month
+    if "Date" in df.columns and "Sales" in df.columns:
+
+        df["Month"] = df["Date"].dt.strftime("%B %Y")
+
+        monthly_sales = (
+            df.dropna(subset=["Date"])
+            .groupby("Month")["Sales"]
+            .sum()
+        )
+
+        data_summary["sales_by_month"] = (
+            monthly_sales.to_dict()
+        )
+
+    question_lower = question.lower().strip()
+
+    # 1. Percentage of total quantity from a product
+    if (
+        "percentage" in question_lower
+        or "what percent" in question_lower
+        or "what percentage" in question_lower
+    ):
+
+        for product, quantity in data_summary.get(
+            "quantity_by_product", {}
+        ).items():
+
+            if product.lower() in question_lower:
+
+                total = data_summary["total_quantity"]
+
+                percentage = (quantity / total) * 100
+
+                return {
+                    "question": question,
+                    "answer": (
+                        f"{product} contributed "
+                        f"{percentage:.2f}% of your total quantity sold."
+                    )
+                }
+
+    # 2. Percentage of total sales from a product
+    if (
+        "percentage of my total sales" in question_lower
+        or "percentage of total sales" in question_lower
+        or "percent of my total sales" in question_lower
+        or "percent of total sales" in question_lower
+    ):
+
+        for product, amount in data_summary.get(
+            "sales_by_product", {}
+        ).items():
+
+            if product.lower() in question_lower:
+
+                total = data_summary["total_sales"]
+
+                percentage = (amount / total) * 100
+
+                return {
+                    "question": question,
+                    "answer": (
+                        f"{product} contributed "
+                        f"{percentage:.2f}% of your total sales."
+                    )
+                }
+
+    # 3. Sales for a month
+    if (
+        "how much did i sell" in question_lower
+        or "sales in" in question_lower
+        or "sold in" in question_lower
+        or "sales for" in question_lower
+    ):
+
+        for month, amount in data_summary.get(
+            "sales_by_month", {}
+        ).items():
+
+            if month.lower() in question_lower:
+
+                return {
+                    "question": question,
+                    "answer": (
+                        f"Your total sales for {month} "
+                        f"were Rs. {amount:,.0f}."
+                    )
+                }
+
+    # 4. Total quantity sold
+    if (
+        "total quantity" in question_lower
+        or "total units" in question_lower
+        or "quantity sold" in question_lower
+        or "how many units did i sell" in question_lower
+        or "total number of units" in question_lower
+    ):
+
+        total = data_summary["total_quantity"]
+
+        return {
+            "question": question,
+            "answer": (
+                f"You sold a total of {total} units."
+            )
+        }
+
+    # 5. Total sales
+    if "total sales" in question_lower:
+
+        return {
+            "question": question,
+            "answer": (
+                f"Your total sales are "
+                f"Rs. {data_summary['total_sales']:,.0f}."
+            )
+        }
+
+    # 6. Most units sold
+    if (
+        "sold the most" in question_lower
+        or "sold most" in question_lower
+        or "most units" in question_lower
+        or "best selling" in question_lower
+        or "best-selling" in question_lower
+        or "highest quantity" in question_lower
+        or "highest number of units" in question_lower
+    ):
+
+        product = data_summary["best_selling_product"]
+
+        quantity = data_summary["best_selling_quantity"]
+
+        return {
+            "question": question,
+            "answer": (
+                f"{product} sold the most, "
+                f"with {quantity} units sold."
+            )
+        }
+
+    # 7. Specific product revenue
+    money_words = [
+        "money",
+        "revenue",
+        "sales amount",
+        "sales value",
+        "made",
+        "generate"
+    ]
+
+    if any(
+        word in question_lower
+        for word in money_words
+    ):
+
+        for product, amount in data_summary.get(
+            "sales_by_product", {}
+        ).items():
+
+            if product.lower() in question_lower:
+
+                return {
+                    "question": question,
+                    "answer": (
+                        f"{product} made "
+                        f"Rs. {amount:,.0f} in sales."
+                    )
+                }
+
+    # 8. Specific product quantity
+    quantity_words = [
+        "how many units",
+        "quantity",
+        "units of"
+    ]
+
+    if any(
+        word in question_lower
+        for word in quantity_words
+    ):
+
+        for product, quantity in data_summary.get(
+            "quantity_by_product", {}
+        ).items():
+
+            if product.lower() in question_lower:
+
+                return {
+                    "question": question,
+                    "answer": (
+                        f"You sold {int(quantity)} units "
+                        f"of {product}."
+                    )
+                }
+
+    # 9. Lowest revenue
+    if (
+        "lowest revenue" in question_lower
+        or "least revenue" in question_lower
+        or "lowest sales" in question_lower
+        or "least sales" in question_lower
+        or "lowest sales revenue" in question_lower
+        or "least money" in question_lower
+        or "least amount" in question_lower
+    ):
+
+        product = data_summary["lowest_revenue_product"]
+
+        amount = data_summary["lowest_revenue_amount"]
+
+        return {
+            "question": question,
+            "answer": (
+                f"{product} had the lowest sales revenue, "
+                f"with Rs. {amount:,.0f}."
+            )
+        }
+
+    # 10. Highest revenue
+    if (
+        "most money" in question_lower
+        or "most revenue" in question_lower
+        or "highest revenue" in question_lower
+        or "made the most" in question_lower
+    ):
+
+        product = data_summary["highest_revenue_product"]
+
+        amount = data_summary["highest_revenue_amount"]
+
+        return {
+            "question": question,
+            "answer": (
+                f"{product} made the most money, "
+                f"with Rs. {amount:,.0f} in sales."
+            )
+        }
+
+    # 11. Average price
+    if (
+        "average price" in question_lower
+        or "average cost" in question_lower
+        or "average amount" in question_lower
+    ):
+
+        return {
+            "question": question,
+            "answer": (
+                f"The average price is "
+                f"Rs. {data_summary['average_price']:,.2f}."
+            )
+        }
+
+    # 12. Other questions -> Qwen
+    prompt = f"""
+You are Hisaab, a business data assistant.
+
+Answer the user's question using ONLY the business data below.
+
+Business data:
+{data_summary}
+
+Rules:
+- Use PKR/Rs. for money.
+- Do not invent numbers.
+- Do not confuse quantity with sales amount.
+- Keep the answer short.
+- If the information is not available, say so.
+
+User question:
+{question}
+"""
+
+    response = chat(
+        model="qwen2.5:0.5b",
+        messages=[
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ]
+    )
+
+    answer = response["message"]["content"]
+
+    return {
+        "question": question,
+        "answer": answer
     }
