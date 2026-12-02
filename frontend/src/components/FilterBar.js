@@ -120,8 +120,8 @@ function FilterBar({ options, value, onChange }) {
       )}
 
       {active && (
-        <button className="link-button" onClick={() => onChange(EMPTY_FILTERS)}>
-          Clear filters
+        <button className="btn ghost sm" onClick={() => onChange(EMPTY_FILTERS)}>
+          <i className="ti ti-x" aria-hidden="true" /> Clear filters
         </button>
       )}
 

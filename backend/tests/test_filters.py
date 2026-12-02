@@ -26,6 +26,26 @@ def test_date_filter_is_inclusive(client, sample):
     assert list(charts["sales_over_time"]) == ["2026-12-02", "2026-12-03"]
 
 
+def test_comparison_with_previous_period(client, sample):
+    dataset_id = upload_and_clean(client, sample, "khata_messy.csv")
+
+    # 4-5 Dec (6000 + 6000) vs the 2 days before: 2-3 Dec (24160)
+    a = client.get("/analytics", params={
+        "dataset_id": dataset_id, "start": "2026-12-04", "end": "2026-12-05",
+    }).json()
+    c = a["comparison"]
+    assert c["previous_range"] == {"start": "2026-12-02", "end": "2026-12-03"}
+    assert c["total_sales"] == {"previous": 24160, "change_pct": -50.3}
+    assert c["total_quantity"]["previous"] == 60
+
+    # no date filter, or nothing before the range -> no comparison
+    assert client.get("/analytics", params={"dataset_id": dataset_id}).json()[
+        "comparison"] is None
+    assert client.get("/analytics", params={
+        "dataset_id": dataset_id, "start": "2026-12-02", "end": "2026-12-03",
+    }).json()["comparison"] is None
+
+
 def test_product_filter_is_case_insensitive(client, sample):
     dataset_id = upload_and_clean(client, sample, "khata_messy.csv")
     a = client.get("/analytics", params={
