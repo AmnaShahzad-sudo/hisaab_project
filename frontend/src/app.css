@@ -274,6 +274,26 @@ select {
 }
 
 .badge.warning { background: var(--warning-soft); color: var(--warning); }
+.badge.success { background: var(--success-soft); color: var(--success); }
+
+.bubble.wide { width: 85%; }
+
+.result-table {
+  margin-top: 10px; border: 1px solid var(--border); border-radius: 8px;
+  overflow-x: auto; white-space: normal;
+}
+
+.result-table table { font-size: 12.5px; }
+.result-table th { padding: 6px 10px; text-transform: capitalize; }
+.result-table td { padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.result-more { font-size: 11.5px; color: var(--text-3); padding: 6px 10px; border-top: 1px solid var(--border); }
+
+.how pre.sql {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  background: #1f2333; color: #e6e6f0; font-size: 11.5px;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
 
 /* ---------------- filter bar ---------------- */
 

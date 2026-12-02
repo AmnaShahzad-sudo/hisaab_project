@@ -4,6 +4,7 @@ python-multipart
 pandas
 openpyxl
 sqlalchemy
+sqlglot
 ollama
 # tests
 pytest

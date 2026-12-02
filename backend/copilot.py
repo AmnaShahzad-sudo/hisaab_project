@@ -1,20 +1,21 @@
 """
-Hisaab Copilot (rule-based fast path + local LLM fallback).
+Hisaab Copilot. Three steps, fastest and most reliable first:
 
-Works on the standardized table from analytics.standardize(), so it answers
-questions about any file whose columns were detected, whatever they are
-called. Every rule answer includes a "calculation" that names the real
-columns used, e.g. "Sum of Adad x Qeemat where Cheez = Sugar".
+  1. Rules: common questions (totals, best/worst product, customers, % share,
+     monthly sales) answered instantly with an exact calculation that names
+     the user's real columns, e.g. "Sum of Adad where Cheez = Sugar".
+  2. SQL (nl2sql.py): the local model writes a SQL query that is checked
+     and run read-only; the answer shows the query and result rows.
+  3. Summary fallback: only if no valid query could be made, the model
+     answers from a data summary, clearly marked as not verified.
 
-Next step (see docs/ROADMAP.md): replace the fallback with NL-to-SQL on the
-dataset table, validated and executed read-only.
+Works on the standardized table from analytics.standardize(), so it handles
+any file whose columns were detected, whatever they are called.
 """
 
-import os
-
-# Local LLM used for questions no rule covers. Override with the
-# HISAAB_LLM_MODEL environment variable, e.g. "qwen2.5:7b" or "llama3.1".
-LLM_MODEL = os.getenv("HISAAB_LLM_MODEL", "llama3.1")
+import llm
+import nl2sql
+from llm import LLM_MODEL  # noqa: F401  (kept for older imports)
 
 
 def build_summary(s):
@@ -130,8 +131,23 @@ def answer(question, s, filter_text=None):
     )
     asks_percent = has_any(["percent", "%", "share", "proportion"])
 
+    # Rules only handle simple questions. Anything that combines conditions
+    # ("who buys the most sugar", "sugar sales on 3 Dec", "sales per day")
+    # goes to the SQL step, which can filter and group properly.
+    asks_customer = has_any(["customer", "client", "party", "buyer", "who ",
+                             "whom", "gahak", "grahak"])
+    asks_time = has_any(["day", "date", "week", "month", "year", "when",
+                         "today", "yesterday", "january", "february", "march",
+                         "april", "may ", "june", "july", "august",
+                         "september", "october", "november", "december",
+                         " jan", " feb", " mar", " apr", " jun", " jul",
+                         " aug", " sep", " oct", " nov", " dec"])
+    asks_breakdown = has_any(["per ", "each", "every", "by ", "compare",
+                              " vs", "versus", "trend", "between", "list",
+                              "top ", "show"])
+
     # 1. Percentage share of one product
-    if asks_percent and product is not None:
+    if asks_percent and product is not None and not (asks_customer or asks_time):
         if asks_money and not asks_quantity:
             if product not in sales_by_product or not summary.get("total_sales"):
                 return missing("sales amount (or quantity and price)")
@@ -155,7 +171,8 @@ def answer(question, s, filter_text=None):
         )
 
     # 2. Sales for a specific month
-    if has_any(["sell", "sold", "sales", "revenue"]):
+    if (has_any(["sell", "sold", "sales", "revenue"]) and product is None
+            and not asks_customer):
         for month, amount in summary.get("sales_by_month", {}).items():
             if month.lower() in q:
                 return reply(
@@ -164,7 +181,7 @@ def answer(question, s, filter_text=None):
                 )
 
     # 3. One specific product
-    if product is not None:
+    if product is not None and not (asks_customer or asks_time or asks_breakdown):
         if (asks_quantity or not asks_money) and product in qty_by_product:
             quantity = qty_by_product[product]
             return reply(
@@ -180,7 +197,7 @@ def answer(question, s, filter_text=None):
         return missing("quantity or sales amount for products")
 
     # 3b. Customers
-    if has_any(["customer", "client", "party", "buyer", "who bought",
+    if product is None and not asks_time and has_any(["customer", "client", "party", "buyer", "who bought",
                 "gahak", "grahak"]):
         if "top_customer" not in summary:
             return missing("customer column with sales amounts")
@@ -205,8 +222,12 @@ def answer(question, s, filter_text=None):
             f"{sales_calc} summed per {customer_col}; largest total.",
         )
 
+    # rules 4-9 only for plain questions without extra conditions
+    simple = not (asks_breakdown or asks_time or asks_customer
+                  or product is not None)
+
     # 4. Average price
-    if has_any(["average price", "average cost", "avg price", "mean price"]):
+    if simple and has_any(["average price", "average cost", "avg price", "mean price"]):
         if "average_price" not in summary:
             return missing("price column")
         return reply(
@@ -215,7 +236,7 @@ def answer(question, s, filter_text=None):
         )
 
     # 5. Lowest revenue product
-    if has_any(["lowest revenue", "least revenue", "lowest sales",
+    if simple and has_any(["lowest revenue", "least revenue", "lowest sales",
                 "least sales", "least money", "worst selling",
                 "worst-selling"]):
         if "lowest_revenue_product" not in summary:
@@ -227,7 +248,7 @@ def answer(question, s, filter_text=None):
         )
 
     # 6. Highest revenue product
-    if has_any(["most money", "most revenue", "highest revenue",
+    if simple and has_any(["most money", "most revenue", "highest revenue",
                 "made the most", "highest sales", "most sales"]):
         if "highest_revenue_product" not in summary:
             return missing("product and sales amount")
@@ -238,7 +259,7 @@ def answer(question, s, filter_text=None):
         )
 
     # 7. Most units sold
-    if has_any(["sold the most", "sold most", "most units", "best selling",
+    if simple and has_any(["sold the most", "sold most", "most units", "best selling",
                 "best-selling", "highest quantity",
                 "highest number of units", "most popular"]):
         if "best_selling_product" not in summary:
@@ -250,7 +271,7 @@ def answer(question, s, filter_text=None):
         )
 
     # 8. Total quantity
-    if has_any(["total quantity", "total units", "quantity sold",
+    if simple and has_any(["total quantity", "total units", "quantity sold",
                 "how many units did i sell", "total number of units"]):
         if "total_quantity" not in summary:
             return missing("quantity column")
@@ -260,7 +281,7 @@ def answer(question, s, filter_text=None):
         )
 
     # 9. Total sales
-    if has_any(["total sales", "total revenue", "how much did i sell",
+    if simple and has_any(["total sales", "total revenue", "how much did i sell",
                 "total income"]):
         if "total_sales" not in summary:
             return missing("sales amount (or quantity and price)")
@@ -269,6 +290,21 @@ def answer(question, s, filter_text=None):
             f"Sum of {sales_calc} across all rows.",
         )
 
+    # 2. Not a rule question: let the model write a checked SQL query
+    try:
+        result = nl2sql.answer_with_sql(question, s, filter_text)
+    except llm.ModelUnavailable as error:
+        return {
+            "question": question,
+            "answer": llm.unavailable_message(),
+            "calculation": None,
+            "source": "error",
+            "detail": str(error),
+        }
+    if result is not None:
+        return result
+
+    # 3. Last resort: answer from the summary, marked as not verified
     return ask_llm(question, summary)
 
 
@@ -292,21 +328,11 @@ User question:
 {question}
 """
     try:
-        from ollama import chat
-
-        response = chat(
-            model=LLM_MODEL,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text = response["message"]["content"]
-    except Exception as error:
+        text = llm.chat_text(prompt)
+    except llm.ModelUnavailable as error:
         return {
             "question": question,
-            "answer": (
-                "The AI assistant is not available right now. "
-                f"Make sure Ollama is running and the model '{LLM_MODEL}' "
-                f"is installed (ollama pull {LLM_MODEL})."
-            ),
+            "answer": llm.unavailable_message(),
             "calculation": None,
             "source": "error",
             "detail": str(error),
