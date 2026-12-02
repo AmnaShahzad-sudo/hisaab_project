@@ -11,13 +11,16 @@ uploaded dataset, so older frontend code keeps working.
 """
 
 import io
+import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 # allow "import db" etc. whether started as backend.main or main
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Dict, Optional
 
@@ -28,12 +31,21 @@ from fastapi.responses import Response
 import analytics
 import copilot
 import db
+import llm
 from cleaning import RULE_LABELS, clean_dataset
 from ingest import IngestError, read_upload
 from parsing import is_blank
 from schema_detect import ROLE_LABELS, ROLES, detect_roles
 
-app = FastAPI(title="Hisaab API")
+@asynccontextmanager
+async def lifespan(_app):
+    # load the local AI model in the background (set HISAAB_WARMUP=0 to skip)
+    if os.getenv("HISAAB_WARMUP", "1") != "0":
+        threading.Thread(target=llm.warm_up, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Hisaab API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

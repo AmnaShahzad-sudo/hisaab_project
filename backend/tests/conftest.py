@@ -10,6 +10,7 @@ SAMPLES = BACKEND.parent / "data" / "samples"
 
 # use a throwaway data folder so tests never touch data/hisaab.db
 os.environ["HISAAB_DATA_DIR"] = tempfile.mkdtemp(prefix="hisaab-test-")
+os.environ["HISAAB_WARMUP"] = "0"  # tests use a fake model, never Ollama
 sys.path.insert(0, str(BACKEND))
 
 

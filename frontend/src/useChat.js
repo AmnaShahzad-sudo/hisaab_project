@@ -44,6 +44,10 @@ export default function useChat(datasetId, filterParams) {
             calculation: result.calculation,
             source: result.source,
             filter: result.filter,
+            sql: result.sql,
+            columns: result.columns,
+            rows: result.rows,
+            rowCount: result.row_count,
           },
         ]);
       } catch (error) {

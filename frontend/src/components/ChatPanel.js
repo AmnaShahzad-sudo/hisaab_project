@@ -65,10 +65,10 @@ function ChatPanel({ chat, autoFocus, large }) {
               <span />
             </span>
             Thinking{elapsed > 0 ? ` · ${elapsed}s` : ""}
-            {elapsed >= 5 && (
+            {elapsed >= 4 && (
               <div className="hint">
-                This one needs the AI model, which can take up to a minute on a
-                laptop.
+                Writing and checking a database query. The local AI model takes
+                about 10–30 seconds on a laptop.
               </div>
             )}
           </div>
@@ -104,6 +104,20 @@ function ChatPanel({ chat, autoFocus, large }) {
   );
 }
 
+const MONEY = /revenue|sales|amount|price|spent|spend|cost|earn|income|money/i;
+const COUNT = /quantity|units|count|qty|orders|number|days/i;
+
+function formatCell(value, column) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "number") {
+    if (MONEY.test(column) && !COUNT.test(column)) {
+      return "Rs. " + value.toLocaleString(undefined, { maximumFractionDigits: 0 });
+    }
+    return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+  return String(value);
+}
+
 function Message({ message }) {
   const [showHow, setShowHow] = useState(false);
 
@@ -111,9 +125,52 @@ function Message({ message }) {
     return <div className="bubble user">{message.text}</div>;
   }
 
+  const showTable =
+    message.rows && message.rows.length > 1 && message.columns;
+
   return (
-    <div className={`bubble bot ${message.source === "error" ? "error" : ""}`}>
-      <div>{message.text}</div>
+    <div
+      className={`bubble bot ${message.source === "error" ? "error" : ""} ${
+        showTable ? "wide" : ""
+      }`}
+    >
+      {/* with a table, the bullet list in the text would repeat it */}
+      <div>{showTable ? message.text.split("\n")[0] : message.text}</div>
+
+      {showTable && (
+        <div className="result-table">
+          <table>
+            <thead>
+              <tr>
+                {message.columns.map((c) => (
+                  <th key={c}>{c.replace(/_/g, " ")}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {message.rows.slice(0, 10).map((row, i) => (
+                <tr key={i}>
+                  {row.map((value, j) => (
+                    <td key={j}>{formatCell(value, message.columns[j])}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {message.rowCount > 10 && (
+            <div className="result-more">
+              Showing 10 of {message.rowCount} rows
+            </div>
+          )}
+        </div>
+      )}
+
+      {message.source === "sql" && message.sql && (
+        <span className="badge success">
+          <i className="ti ti-database-search" aria-hidden="true" /> Calculated
+          with a checked query on your data
+        </span>
+      )}
 
       {message.source === "llm" && (
         <span className="badge warning">
@@ -131,7 +188,12 @@ function Message({ message }) {
             />
             {showHow ? "Hide calculation" : "How was this calculated?"}
           </button>
-          {showHow && <div className="how">{message.calculation}</div>}
+          {showHow && (
+            <div className="how">
+              {message.calculation}
+              {message.sql && <pre className="sql">{message.sql}</pre>}
+            </div>
+          )}
         </>
       )}
     </div>

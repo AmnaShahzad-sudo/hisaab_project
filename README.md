@@ -30,10 +30,19 @@ npm start
 
 Opens http://localhost:5173.
 
-**Copilot AI fallback (optional):** install [Ollama](https://ollama.com), then
-`ollama pull llama3.1`. To use another model, set `HISAAB_LLM_MODEL`
-(e.g. `qwen2.5:7b`) before starting the backend. Questions covered by the
-built-in rules work without Ollama.
+**Copilot AI (for questions beyond the built-in rules):** install
+[Ollama](https://ollama.com), then `ollama pull llama3.1`. To use another
+model, set `HISAAB_LLM_MODEL` (e.g. `qwen2.5-coder:7b`) before starting the
+backend. Rule questions (totals, best product, top customers, ...) work
+without Ollama.
+
+**NL-to-SQL accuracy (RQ2)**, needs Ollama, from the repository root:
+
+```powershell
+python backend/eval/eval_nl2sql.py
+```
+
+Questions and gold SQL live in `backend/eval/gold_questions.json`.
 
 **Tests:**
 
@@ -61,7 +70,9 @@ upload ─▶ ingest.py         find the header row, drop blank rows/cols (all v
        ─▶ db.py             datasets table + raw_<id> table in data/hisaab.db (SQLite)
 clean  ─▶ cleaning.py       numbers, dates, spelling, totals, duplicates; every change logged ─▶ clean_<id>
 use    ─▶ analytics.py      dashboard numbers from roles (never fixed column names)
-       ─▶ copilot.py        rule answers with "how it was calculated" + local LLM fallback
+       ─▶ copilot.py        1) rules: instant, exact answers with "how it was calculated"
+       ─▶ nl2sql.py         2) other questions: model writes SQL → sqlglot check (SELECT only,
+                               one table) → read-only run → answer + SQL + result rows
 ```
 
 Roles: `date, product, category, quantity, unit_price, amount, customer, cost`.
