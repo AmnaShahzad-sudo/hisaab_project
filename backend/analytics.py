@@ -59,6 +59,52 @@ def standardize(df, columns):
     return Standardized(out, labels, revenue_formula)
 
 
+def filter_options(s):
+    """Values the filter bar can offer for this dataset."""
+    f = s.frame
+    options = {"date_range": None, "products": [], "categories": []}
+    if s.has("date") and f["date"].notna().any():
+        options["date_range"] = {
+            "start": f["date"].min().strftime("%Y-%m-%d"),
+            "end": f["date"].max().strftime("%Y-%m-%d"),
+        }
+    if s.has("product"):
+        options["products"] = sorted(f["product"].dropna().unique().tolist())
+    if s.has("category"):
+        options["categories"] = sorted(f["category"].dropna().unique().tolist())
+    return options
+
+
+def apply_filters(s, start=None, end=None, product=None, category=None):
+    """
+    Keep only rows inside the date range / matching product or category.
+    Returns (filtered Standardized, human-readable description or None).
+    Filters on a column the file does not have are ignored.
+    """
+    f = s.frame
+    keep = pd.Series(True, index=f.index)
+    parts = []
+
+    if s.has("date") and (start or end):
+        if start:
+            keep &= f["date"] >= pd.Timestamp(start)
+        if end:
+            # inclusive end date: everything before the next midnight
+            keep &= f["date"] < pd.Timestamp(end) + pd.Timedelta(days=1)
+        parts.append(f"{start or 'start'} to {end or 'end'}")
+
+    if s.has("product") and product:
+        keep &= f["product"].str.casefold() == str(product).casefold()
+        parts.append(f"{s.labels['product']} = {product}")
+
+    if s.has("category") and category:
+        keep &= f["category"].str.casefold() == str(category).casefold()
+        parts.append(f"{s.labels['category']} = {category}")
+
+    filtered = Standardized(f[keep.fillna(False)], s.labels, s.revenue_formula)
+    return filtered, (", ".join(parts) if parts else None)
+
+
 def _num(value, digits=2):
     if value is None or pd.isna(value):
         return None
