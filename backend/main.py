@@ -18,10 +18,10 @@ from pathlib import Path
 # allow "import db" etc. whether started as backend.main or main
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from datetime import date
 from typing import Dict, Optional
 
-import pandas as pd
-from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -343,22 +343,74 @@ def _standardized(dataset_id):
     return dataset, source, analytics.standardize(df, dataset["columns"])
 
 
-@app.get("/analytics")
-def analytics_endpoint(dataset_id: Optional[int] = None):
+class Filters:
+    """Optional dashboard filters shared by analytics, charts and copilot."""
+
+    def __init__(
+        self,
+        start: Optional[date] = Query(None, description="First day, YYYY-MM-DD"),
+        end: Optional[date] = Query(None, description="Last day (inclusive)"),
+        product: Optional[str] = Query(None),
+        category: Optional[str] = Query(None),
+    ):
+        if start and end and start > end:
+            raise HTTPException(400, "Start date must be before end date.")
+        self.start, self.end = start, end
+        self.product, self.category = product, category
+
+    def apply(self, s):
+        return analytics.apply_filters(
+            s,
+            start=self.start.isoformat() if self.start else None,
+            end=self.end.isoformat() if self.end else None,
+            product=self.product,
+            category=self.category,
+        )
+
+
+@app.get("/filters")
+def filter_options(dataset_id: Optional[int] = None):
+    """Date range, products and categories the filter bar can offer."""
     dataset, source, s = _standardized(dataset_id)
-    return {"dataset_id": dataset["id"], "source": source, **analytics.overview(s)}
+    return {"dataset_id": dataset["id"], **analytics.filter_options(s)}
+
+
+@app.get("/analytics")
+def analytics_endpoint(
+    dataset_id: Optional[int] = None, filters: Filters = Depends()
+):
+    dataset, source, s = _standardized(dataset_id)
+    s, applied = filters.apply(s)
+    return {
+        "dataset_id": dataset["id"],
+        "source": source,
+        "filter": applied,
+        **analytics.overview(s),
+    }
 
 
 @app.get("/charts")
-def chart_data(dataset_id: Optional[int] = None):
+def chart_data(dataset_id: Optional[int] = None, filters: Filters = Depends()):
     dataset, source, s = _standardized(dataset_id)
-    return {"dataset_id": dataset["id"], "source": source, **analytics.charts(s)}
+    s, applied = filters.apply(s)
+    return {
+        "dataset_id": dataset["id"],
+        "source": source,
+        "filter": applied,
+        **analytics.charts(s),
+    }
 
 
 @app.post("/copilot")
-def copilot_endpoint(question: str, dataset_id: Optional[int] = None):
+def copilot_endpoint(
+    question: str,
+    dataset_id: Optional[int] = None,
+    filters: Filters = Depends(),
+):
     dataset, source, s = _standardized(dataset_id)
-    result = copilot.answer(question, s)
+    s, applied = filters.apply(s)
+    result = copilot.answer(question, s, applied)
     result["dataset_id"] = dataset["id"]
     result["data_source"] = source
+    result["filter"] = applied
     return result

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   Chart as ChartJS,
@@ -16,8 +16,10 @@ import {
 import { Bar, Doughnut, Line } from "react-chartjs-2";
 
 import { api } from "./api";
-import ColumnMapping from "./ColumnMapping";
+import ChatWidget from "./ChatWidget";
 import CleaningLog from "./CleaningLog";
+import ColumnMapping from "./ColumnMapping";
+import FilterBar, { EMPTY_FILTERS } from "./FilterBar";
 import "./app.css";
 
 ChartJS.register(
@@ -45,6 +47,15 @@ const money = (value) =>
 const number = (value) =>
   value === null || value === undefined ? "—" : Number(value).toLocaleString();
 
+// only send filters that are set
+const toParams = (filters) => {
+  const params = {};
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value) params[key] = value;
+  });
+  return params;
+};
+
 function App() {
   // datasets
   const [datasets, setDatasets] = useState([]);
@@ -52,6 +63,10 @@ function App() {
   const [dataset, setDataset] = useState(null);
   const [roleOptions, setRoleOptions] = useState([]);
   const [loaded, setLoaded] = useState(false);
+
+  // filters
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [filterOptions, setFilterOptions] = useState(null);
 
   // dashboard data
   const [analytics, setAnalytics] = useState(null);
@@ -61,15 +76,13 @@ function App() {
   const [cleaningLog, setCleaningLog] = useState(null);
   const [forecast, setForecast] = useState(null);
 
-  // copilot
-  const [copilotQuestion, setCopilotQuestion] = useState("");
-  const [copilotResult, setCopilotResult] = useState(null);
-  const [asking, setAsking] = useState(false);
-
   // upload
   const [selectedFile, setSelectedFile] = useState(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // ignore slow responses that arrive after a newer filter was chosen
+  const analyticsRequest = useRef(0);
 
   const loadDatasets = useCallback(async (selectId) => {
     try {
@@ -89,23 +102,20 @@ function App() {
     }
   }, []);
 
-  const refreshDashboard = useCallback(async (id) => {
+  // things that do not depend on filters
+  const refreshDataset = useCallback(async (id) => {
     const params = { dataset_id: id };
     try {
-      const [detail, analyticsData, chartsData, previewData, qualityData] =
-        await Promise.all([
-          api.get(`/datasets/${id}`),
-          api.get("/analytics", params),
-          api.get("/charts", params),
-          api.get("/preview", { ...params, limit: 10 }),
-          api.get("/data-quality", params),
-        ]);
+      const [detail, previewData, qualityData, options] = await Promise.all([
+        api.get(`/datasets/${id}`),
+        api.get("/preview", { ...params, limit: 10 }),
+        api.get("/data-quality", params),
+        api.get("/filters", params),
+      ]);
       setDataset(detail);
-      setAnalytics(analyticsData);
-      setCharts(chartsData);
       setPreview(previewData);
       setDataQuality(qualityData);
-
+      setFilterOptions(options);
       setCleaningLog(
         detail.is_cleaned
           ? await api.get(`/datasets/${id}/cleaning-log`, { limit: 50 })
@@ -123,19 +133,49 @@ function App() {
     }
   }, []);
 
+  // cards and charts: these follow the filter bar
+  const refreshAnalytics = useCallback(async (id, activeFilters) => {
+    const request = ++analyticsRequest.current;
+    const params = { dataset_id: id, ...toParams(activeFilters) };
+    try {
+      const [analyticsData, chartsData] = await Promise.all([
+        api.get("/analytics", params),
+        api.get("/charts", params),
+      ]);
+      if (request !== analyticsRequest.current) return; // outdated
+      setAnalytics(analyticsData);
+      setCharts(chartsData);
+    } catch (error) {
+      if (request === analyticsRequest.current) setMessage(error.message);
+    }
+  }, []);
+
   useEffect(() => {
     loadDatasets();
     api.get("/roles").then(setRoleOptions).catch(() => {});
   }, [loadDatasets]);
 
+  // switching dataset: clear filters and reload everything
   useEffect(() => {
-    setCopilotResult(null);
+    setFilters(EMPTY_FILTERS);
     if (datasetId) {
-      refreshDashboard(datasetId);
+      refreshDataset(datasetId);
     } else {
       setDataset(null);
     }
-  }, [datasetId, refreshDashboard]);
+  }, [datasetId, refreshDataset]);
+
+  useEffect(() => {
+    if (datasetId) refreshAnalytics(datasetId, filters);
+  }, [datasetId, filters, refreshAnalytics]);
+
+  const refreshAll = async () => {
+    await Promise.all([
+      refreshDataset(datasetId),
+      refreshAnalytics(datasetId, filters),
+      loadDatasets(datasetId),
+    ]);
+  };
 
   const handleUpload = async () => {
     if (!selectedFile) {
@@ -165,8 +205,7 @@ function App() {
       setMessage(
         `Data cleaned: ${result.changes} change${result.changes === 1 ? "" : "s"} recorded.`
       );
-      await refreshDashboard(datasetId);
-      await loadDatasets(datasetId);
+      await refreshAll();
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -178,8 +217,8 @@ function App() {
     try {
       await api.put(`/datasets/${datasetId}/roles`, { roles });
       setMessage("Column mapping saved. Run cleaning again to apply it.");
-      await refreshDashboard(datasetId);
-      await loadDatasets(datasetId);
+      setFilters(EMPTY_FILTERS); // the filterable columns may have changed
+      await refreshAll();
     } catch (error) {
       setMessage(error.message);
     }
@@ -202,26 +241,6 @@ function App() {
       api.url("/download-cleaned-data", { dataset_id: datasetId }),
       "_blank"
     );
-  };
-
-  const handleCopilot = async () => {
-    if (!copilotQuestion.trim()) {
-      setCopilotResult({ answer: "Please enter a question first." });
-      return;
-    }
-    setAsking(true);
-    try {
-      setCopilotResult(
-        await api.post("/copilot", {
-          question: copilotQuestion,
-          dataset_id: datasetId,
-        })
-      );
-    } catch (error) {
-      setCopilotResult({ answer: error.message });
-    } finally {
-      setAsking(false);
-    }
   };
 
   // ------------------------------------------------------------ charts
@@ -347,14 +366,27 @@ function App() {
         <>
           {/* Business overview */}
           <h2>Business Overview</h2>
+
+          <FilterBar
+            options={filterOptions}
+            value={filters}
+            onChange={setFilters}
+          />
+
           <p className="muted">
             {analytics.source === "cleaned"
               ? "Based on cleaned data."
               : "Based on the raw upload. Clean the data for accurate numbers."}
             {analytics.sales_formula && ` Sales = ${analytics.sales_formula}.`}
-            {analytics.date_range &&
-              ` Period: ${analytics.date_range.start} to ${analytics.date_range.end}.`}
+            {analytics.filter
+              ? ` Showing ${analytics.rows} row${analytics.rows === 1 ? "" : "s"} for ${analytics.filter}.`
+              : analytics.date_range &&
+                ` Period: ${analytics.date_range.start} to ${analytics.date_range.end}.`}
           </p>
+
+          {analytics.filter && analytics.rows === 0 && (
+            <p className="warning">No rows match this filter. Try a wider range.</p>
+          )}
 
           <div className="cards">
             <div className="card">
@@ -376,6 +408,59 @@ function App() {
               </h3>
               <h2>{analytics.best_selling_product || "—"}</h2>
             </div>
+          </div>
+
+          {/* Charts (follow the filter bar) */}
+          <h2>Sales Analytics</h2>
+          <div className="charts">
+            {hasChart("sales_by_product") && (
+              <div className="chart-card">
+                <h3>Sales by Product</h3>
+                <Bar data={barData(charts.sales_by_product, "Sales (Rs.)")} />
+              </div>
+            )}
+            {hasChart("quantity_by_product") && (
+              <div className="chart-card">
+                <h3>Quantity by Product</h3>
+                <Doughnut data={quantityData} />
+              </div>
+            )}
+            {hasChart("sales_over_time") && (
+              <div className="chart-card">
+                <h3>Sales Over Time</h3>
+                <Line data={timeData} />
+              </div>
+            )}
+            {hasChart("sales_by_category") && (
+              <div className="chart-card">
+                <h3>Sales by Category</h3>
+                <Bar data={barData(charts.sales_by_category, "Sales (Rs.)")} />
+              </div>
+            )}
+          </div>
+          {charts &&
+            analytics.rows > 0 &&
+            !hasChart("sales_by_product") &&
+            !hasChart("quantity_by_product") &&
+            !hasChart("sales_over_time") && (
+              <p className="muted">
+                No charts yet: Hisaab needs at least a product or date column
+                plus a quantity, price or amount column. Check the column
+                mapping below.
+              </p>
+            )}
+
+          {/* Forecast */}
+          <div className="section">
+            <h2>Sales Forecast</h2>
+            {forecast?.forecast ? (
+              <div className="chart-card">
+                <h3>Predicted Sales</h3>
+                <Line data={forecastData} />
+              </div>
+            ) : (
+              <p className="muted">Forecasting is coming in the next update.</p>
+            )}
           </div>
 
           <ColumnMapping
@@ -444,92 +529,12 @@ function App() {
             </div>
           )}
 
-          {/* Charts */}
-          <h2>Sales Analytics</h2>
-          <div className="charts">
-            {hasChart("sales_by_product") && (
-              <div className="chart-card">
-                <h3>Sales by Product</h3>
-                <Bar data={barData(charts.sales_by_product, "Sales (Rs.)")} />
-              </div>
-            )}
-            {hasChart("quantity_by_product") && (
-              <div className="chart-card">
-                <h3>Quantity by Product</h3>
-                <Doughnut data={quantityData} />
-              </div>
-            )}
-            {hasChart("sales_over_time") && (
-              <div className="chart-card">
-                <h3>Sales Over Time</h3>
-                <Line data={timeData} />
-              </div>
-            )}
-            {hasChart("sales_by_category") && (
-              <div className="chart-card">
-                <h3>Sales by Category</h3>
-                <Bar data={barData(charts.sales_by_category, "Sales (Rs.)")} />
-              </div>
-            )}
-          </div>
-          {charts &&
-            !hasChart("sales_by_product") &&
-            !hasChart("quantity_by_product") &&
-            !hasChart("sales_over_time") && (
-              <p className="muted">
-                No charts yet: Hisaab needs at least a product or date column
-                plus a quantity, price or amount column. Check the column
-                mapping above.
-              </p>
-            )}
-
-          {/* Forecast */}
-          <div className="section">
-            <h2>Sales Forecast</h2>
-            {forecast?.forecast ? (
-              <div className="chart-card">
-                <h3>Predicted Sales</h3>
-                <Line data={forecastData} />
-              </div>
-            ) : (
-              <p className="muted">Forecasting is coming in the next update.</p>
-            )}
-          </div>
-
-          {/* Copilot */}
-          <div className="section">
-            <h2>Ask Hisaab</h2>
-            <p className="muted">Ask questions about your business data.</p>
-
-            <div className="toolbar">
-              <input
-                type="text"
-                className="question"
-                placeholder="Example: What are my total sales?"
-                value={copilotQuestion}
-                onChange={(e) => setCopilotQuestion(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleCopilot();
-                }}
-              />
-              <button onClick={handleCopilot} disabled={asking}>
-                {asking ? "Thinking..." : "Ask Hisaab"}
-              </button>
-            </div>
-
-            {copilotResult && (
-              <div className="card answer">
-                <h3>Hisaab Answer</h3>
-                <p>{copilotResult.answer}</p>
-                {copilotResult.calculation && (
-                  <p className="muted small">
-                    How: {copilotResult.calculation}
-                    {copilotResult.source === "llm" && " (AI answer, not verified)"}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
+          <ChatWidget
+            datasetId={datasetId}
+            datasetName={dataset.name}
+            filterParams={toParams(filters)}
+            filterText={analytics.filter}
+          />
         </>
       )}
     </div>

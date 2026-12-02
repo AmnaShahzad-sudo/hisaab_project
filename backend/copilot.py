@@ -44,6 +44,15 @@ def build_summary(s):
             summary["lowest_revenue_product"] = sales.idxmin()
             summary["lowest_revenue_amount"] = float(sales.min())
 
+    if s.has("customer", "revenue"):
+        by_customer = f.groupby("customer")["revenue"].sum().sort_values(
+            ascending=False
+        )
+        summary["sales_by_customer"] = by_customer.head(20).to_dict()
+        if not by_customer.empty:
+            summary["top_customer"] = by_customer.index[0]
+            summary["top_customer_amount"] = float(by_customer.iloc[0])
+
     if s.has("date", "revenue"):
         dated = f.dropna(subset=["date"])
         months = dated.groupby(dated["date"].dt.to_period("M"))["revenue"].sum()
@@ -54,12 +63,29 @@ def build_summary(s):
     return summary
 
 
-def answer(question, s):
-    summary = build_summary(s)
+def answer(question, s, filter_text=None):
+    """
+    filter_text: description of the active dashboard filter (e.g.
+    "2026-12-01 to 2026-12-05"); answers then cover only those rows and
+    say so in their calculation.
+    """
     labels = s.labels
     q = question.lower().strip()
+    scope = f" Filter: {filter_text}." if filter_text else ""
+
+    if s.frame.empty:
+        return {
+            "question": question,
+            "answer": "No rows match the current filter, so there is "
+                      "nothing to answer from. Try a wider date range.",
+            "calculation": f"0 rows selected.{scope}",
+            "source": "rule",
+        }
+
+    summary = build_summary(s)
 
     product_col = labels.get("product", "Product")
+    customer_col = labels.get("customer", "Customer")
     qty_col = labels.get("quantity", "Quantity")
     price_col = labels.get("unit_price", "Price")
     sales_calc = s.revenue_formula or "sales"
@@ -68,7 +94,7 @@ def answer(question, s):
         return {
             "question": question,
             "answer": text,
-            "calculation": calculation,
+            "calculation": calculation + scope,
             "source": "rule",
         }
 
@@ -152,6 +178,32 @@ def answer(question, s):
                 f"Sum of {sales_calc} for rows where {product_col} = {product}.",
             )
         return missing("quantity or sales amount for products")
+
+    # 3b. Customers
+    if has_any(["customer", "client", "party", "buyer", "who bought",
+                "gahak", "grahak"]):
+        if "top_customer" not in summary:
+            return missing("customer column with sales amounts")
+        ranked = list(summary["sales_by_customer"].items())
+        if has_any(["least", "lowest", "smallest", "minimum"]):
+            name, amount = ranked[-1]
+            return reply(
+                f"{name} bought the least, Rs. {amount:,.0f}.",
+                f"{sales_calc} summed per {customer_col}; smallest total.",
+            )
+        if has_any(["top", "list", "best customers", "all customers"]):
+            top = ", ".join(
+                f"{name} (Rs. {amount:,.0f})" for name, amount in ranked[:5]
+            )
+            return reply(
+                f"Your top customers by sales: {top}.",
+                f"{sales_calc} summed per {customer_col}, highest first.",
+            )
+        return reply(
+            f"{summary['top_customer']} bought the most, "
+            f"Rs. {summary['top_customer_amount']:,.0f} in total.",
+            f"{sales_calc} summed per {customer_col}; largest total.",
+        )
 
     # 4. Average price
     if has_any(["average price", "average cost", "avg price", "mean price"]):
