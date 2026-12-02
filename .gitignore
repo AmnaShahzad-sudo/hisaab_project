@@ -7,3 +7,10 @@ __pycache__/
 .env.*
 !.env.example
 hisaab_project/
+
+# local data created by the app
+data/hisaab.db
+data/uploads/
+frontend/dist/
+.pytest_cache/
+.claude/

@@ -96,3 +96,152 @@ header p {
     padding: 18px;
   }
 }
+
+/* ---- sections, toolbar, buttons ---- */
+
+.section {
+  margin-top: 35px;
+}
+
+.section > h2 {
+  margin-bottom: 12px;
+}
+
+.subheading {
+  margin: 25px 0 12px;
+  font-size: 16px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+button {
+  background: #6558d3;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 16px;
+  font-size: 14px;
+  cursor: pointer;
+  margin-top: 12px;
+}
+
+.toolbar button {
+  margin-top: 0;
+}
+
+button:hover:not(:disabled) {
+  background: #5246b8;
+}
+
+button:disabled {
+  background: #b9b4e6;
+  cursor: not-allowed;
+}
+
+button.secondary {
+  background: white;
+  color: #c0392b;
+  border: 1px solid #e3b5b0;
+}
+
+select,
+input.question {
+  padding: 9px 10px;
+  font-size: 14px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: white;
+}
+
+input.question {
+  flex: 1;
+  min-width: 280px;
+  font-size: 16px;
+}
+
+.message {
+  margin-top: 12px;
+  color: #25243a;
+}
+
+.muted {
+  color: #777;
+}
+
+.small {
+  font-size: 13px;
+  font-weight: normal;
+}
+
+.warning {
+  color: #c0392b;
+  margin-top: 10px;
+}
+
+/* ---- tables ---- */
+
+.table-wrap {
+  overflow-x: auto;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid #eee;
+  vertical-align: middle;
+}
+
+th {
+  background: #f0effa;
+  color: #4a4380;
+  font-weight: 600;
+}
+
+/* ---- confidence pills ---- */
+
+.pill {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pill.good {
+  background: #dff3ea;
+  color: #1e7a4f;
+}
+
+.pill.ok {
+  background: #fdf0d9;
+  color: #9a6400;
+}
+
+.pill.low {
+  background: #fbe1de;
+  color: #b03a2e;
+}
+
+.answer {
+  margin-top: 20px;
+}
+
+.answer p + p {
+  margin-top: 8px;
+}

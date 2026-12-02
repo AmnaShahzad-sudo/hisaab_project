@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 import {
   Chart as ChartJS,
@@ -14,7 +14,11 @@ import {
 } from "chart.js";
 
 import { Bar, Doughnut, Line } from "react-chartjs-2";
-import "./App.css";
+
+import { api } from "./api";
+import ColumnMapping from "./ColumnMapping";
+import CleaningLog from "./CleaningLog";
+import "./app.css";
 
 ChartJS.register(
   CategoryScale,
@@ -28,706 +32,506 @@ ChartJS.register(
   LineElement
 );
 
+const COLORS = [
+  "#6558d3", "#39a9a5", "#f4a261", "#e76f51", "#2a9d8f",
+  "#8d99ae", "#e9c46a", "#264653", "#b5838d", "#90be6d",
+];
+
+const money = (value) =>
+  value === null || value === undefined
+    ? "—"
+    : "Rs. " + Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 });
+
+const number = (value) =>
+  value === null || value === undefined ? "—" : Number(value).toLocaleString();
+
 function App() {
+  // datasets
+  const [datasets, setDatasets] = useState([]);
+  const [datasetId, setDatasetId] = useState(null);
+  const [dataset, setDataset] = useState(null);
+  const [roleOptions, setRoleOptions] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+
+  // dashboard data
   const [analytics, setAnalytics] = useState(null);
   const [charts, setCharts] = useState(null);
   const [preview, setPreview] = useState(null);
   const [dataQuality, setDataQuality] = useState(null);
-  const [cleaningResult, setCleaningResult] = useState(null);
-
-  // Forecast state
+  const [cleaningLog, setCleaningLog] = useState(null);
   const [forecast, setForecast] = useState(null);
 
-  // Copilot state
+  // copilot
   const [copilotQuestion, setCopilotQuestion] = useState("");
-  const [copilotAnswer, setCopilotAnswer] = useState("");
+  const [copilotResult, setCopilotResult] = useState(null);
+  const [asking, setAsking] = useState(false);
 
+  // upload
   const [selectedFile, setSelectedFile] = useState(null);
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  // Refresh dashboard data
-  const refreshDashboard = async () => {
+  const loadDatasets = useCallback(async (selectId) => {
     try {
-      const analyticsResponse = await fetch(
-        "http://127.0.0.1:8000/analytics"
-      );
-
-      const analyticsData = await analyticsResponse.json();
-      setAnalytics(analyticsData);
-
-      const chartsResponse = await fetch(
-        "http://127.0.0.1:8000/charts"
-      );
-
-      const chartsData = await chartsResponse.json();
-      setCharts(chartsData);
-
-      const previewResponse = await fetch(
-        "http://127.0.0.1:8000/preview"
-      );
-
-      const previewData = await previewResponse.json();
-      setPreview(previewData);
-
-      const qualityResponse = await fetch(
-        "http://127.0.0.1:8000/data-quality"
-      );
-
-      const qualityData = await qualityResponse.json();
-      setDataQuality(qualityData);
-
-      // Fetch sales forecast
-      const forecastResponse = await fetch(
-        "http://127.0.0.1:8000/forecast"
-      );
-
-      const forecastData = await forecastResponse.json();
-      setForecast(forecastData);
-
+      const list = await api.get("/datasets");
+      setDatasets(list);
+      setDatasetId((current) => {
+        if (selectId !== undefined) return selectId;
+        if (list.some((d) => d.id === current)) return current;
+        return list.length ? list[0].id : null;
+      });
     } catch (error) {
-      console.log("Dashboard refresh error:", error);
+      setMessage(
+        "Could not reach the backend. Is it running on http://127.0.0.1:8000?"
+      );
+    } finally {
+      setLoaded(true);
     }
-  };
-
-  // Load dashboard when page opens
-  useEffect(() => {
-    refreshDashboard();
   }, []);
 
-  // Upload file function
+  const refreshDashboard = useCallback(async (id) => {
+    const params = { dataset_id: id };
+    try {
+      const [detail, analyticsData, chartsData, previewData, qualityData] =
+        await Promise.all([
+          api.get(`/datasets/${id}`),
+          api.get("/analytics", params),
+          api.get("/charts", params),
+          api.get("/preview", { ...params, limit: 10 }),
+          api.get("/data-quality", params),
+        ]);
+      setDataset(detail);
+      setAnalytics(analyticsData);
+      setCharts(chartsData);
+      setPreview(previewData);
+      setDataQuality(qualityData);
+
+      setCleaningLog(
+        detail.is_cleaned
+          ? await api.get(`/datasets/${id}/cleaning-log`, { limit: 50 })
+          : null
+      );
+    } catch (error) {
+      setMessage(error.message);
+    }
+
+    // forecasting is not built yet; show it only when the endpoint exists
+    try {
+      setForecast(await api.get("/forecast", params));
+    } catch (error) {
+      setForecast(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDatasets();
+    api.get("/roles").then(setRoleOptions).catch(() => {});
+  }, [loadDatasets]);
+
+  useEffect(() => {
+    setCopilotResult(null);
+    if (datasetId) {
+      refreshDashboard(datasetId);
+    } else {
+      setDataset(null);
+    }
+  }, [datasetId, refreshDashboard]);
+
   const handleUpload = async () => {
     if (!selectedFile) {
       setMessage("Please select a file first.");
       return;
     }
-
-    const formData = new FormData();
-    formData.append("file", selectedFile);
-
+    setBusy(true);
     try {
-      const response = await fetch(
-        "http://127.0.0.1:8000/upload",
-        {
-          method: "POST",
-          body: formData,
-        }
+      const uploaded = await api.upload(selectedFile);
+      const detected = uploaded.columns.filter((c) => c.role).length;
+      setMessage(
+        `Uploaded "${uploaded.name}": understood ${detected} of ` +
+          `${uploaded.columns.length} columns. Please check the column mapping below.`
       );
-
-      const data = await response.json();
-
-      if (!response.ok || data.error) {
-        setMessage(data.error || "Upload failed.");
-        return;
-      }
-
-      setMessage("File uploaded successfully!");
-
-      window.location.reload();
-
+      await loadDatasets(uploaded.id);
     } catch (error) {
-      setMessage("Upload failed. Please try again.");
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
     }
   };
 
-  // Clean data function
   const handleCleanData = async () => {
+    setBusy(true);
     try {
-      const response = await fetch(
-        "http://127.0.0.1:8000/clean-data"
+      const result = await api.post(`/datasets/${datasetId}/clean`);
+      setMessage(
+        `Data cleaned: ${result.changes} change${result.changes === 1 ? "" : "s"} recorded.`
       );
-
-      const data = await response.json();
-
-      if (data.error) {
-        setMessage(data.error);
-        return;
-      }
-
-      // Store cleaning result
-      setCleaningResult(data);
-
-      setMessage("Data cleaned successfully!");
-
-      // Refresh dashboard with cleaned data
-      await refreshDashboard();
-
+      await refreshDashboard(datasetId);
+      await loadDatasets(datasetId);
     } catch (error) {
-      setMessage("Data cleaning failed. Please try again.");
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
     }
   };
 
-  // Download cleaned data function
+  const handleSaveRoles = async (roles) => {
+    try {
+      await api.put(`/datasets/${datasetId}/roles`, { roles });
+      setMessage("Column mapping saved. Run cleaning again to apply it.");
+      await refreshDashboard(datasetId);
+      await loadDatasets(datasetId);
+    } catch (error) {
+      setMessage(error.message);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!dataset) return;
+    if (!window.confirm(`Delete "${dataset.name}" and all its data?`)) return;
+    try {
+      await api.del(`/datasets/${datasetId}`);
+      setMessage(`Deleted "${dataset.name}".`);
+      await loadDatasets(); // deleted id is gone, so the newest is selected
+    } catch (error) {
+      setMessage(error.message);
+    }
+  };
+
   const handleDownload = () => {
     window.open(
-      "http://127.0.0.1:8000/download-cleaned-data",
+      api.url("/download-cleaned-data", { dataset_id: datasetId }),
       "_blank"
     );
   };
 
-  // AI Copilot function
   const handleCopilot = async () => {
     if (!copilotQuestion.trim()) {
-      setCopilotAnswer("Please enter a question first.");
+      setCopilotResult({ answer: "Please enter a question first." });
       return;
     }
-
+    setAsking(true);
     try {
-      const response = await fetch(
-        `http://127.0.0.1:8000/copilot?question=${encodeURIComponent(
-          copilotQuestion
-        )}`,
-        {
-          method: "POST",
-        }
+      setCopilotResult(
+        await api.post("/copilot", {
+          question: copilotQuestion,
+          dataset_id: datasetId,
+        })
       );
-
-      const data = await response.json();
-
-      if (data.error) {
-        setCopilotAnswer(data.error);
-        return;
-      }
-
-      setCopilotAnswer(data.answer);
-
     } catch (error) {
-      setCopilotAnswer(
-        "Could not connect to Hisaab AI. Please make sure the backend is running."
-      );
+      setCopilotResult({ answer: error.message });
+    } finally {
+      setAsking(false);
     }
   };
 
-  // Sales by product chart
-  const salesData = {
-    labels: Object.keys(
-      charts?.sales_by_product || {}
-    ),
+  // ------------------------------------------------------------ charts
 
+  const barData = (series, label) => ({
+    labels: Object.keys(series || {}),
     datasets: [
-      {
-        label: "Sales (Rs.)",
-
-        data: Object.values(
-          charts?.sales_by_product || {}
-        ),
-
-        backgroundColor: "#6558d3",
-      },
+      { label, data: Object.values(series || {}), backgroundColor: COLORS[0] },
     ],
-  };
+  });
 
-  // Quantity by product chart
   const quantityData = {
-    labels: Object.keys(
-      charts?.quantity_by_product || {}
-    ),
-
+    labels: Object.keys(charts?.quantity_by_product || {}),
     datasets: [
       {
         label: "Quantity",
-
-        data: Object.values(
-          charts?.quantity_by_product || {}
+        data: Object.values(charts?.quantity_by_product || {}),
+        backgroundColor: Object.keys(charts?.quantity_by_product || {}).map(
+          (_, i) => COLORS[i % COLORS.length]
         ),
-
-        backgroundColor: [
-          "#6558d3",
-          "#39a9a5",
-          "#f4a261",
-        ],
       },
     ],
   };
 
-  // Sales over time chart
-  const dates = Object.keys(
-    charts?.sales_over_time || {}
-  );
-
   const timeData = {
-    labels: dates,
-
+    labels: Object.keys(charts?.sales_over_time || {}),
     datasets: [
       {
-        label: "Daily Sales (Rs.)",
-
-        data: dates.map(
-          (date) =>
-            charts.sales_over_time[date]
-        ),
-
-        borderColor: "#6558d3",
-        backgroundColor: "#6558d3",
+        label:
+          charts?.sales_over_time_grain === "month"
+            ? "Monthly Sales (Rs.)"
+            : "Daily Sales (Rs.)",
+        data: Object.values(charts?.sales_over_time || {}),
+        borderColor: COLORS[0],
+        backgroundColor: COLORS[0],
         tension: 0.3,
       },
     ],
   };
 
-  // Forecast chart data
   const forecastData = {
-    labels: forecast?.forecast
-      ? forecast.forecast.map(
-          (item) => item.date
-        )
-      : [],
-
+    labels: (forecast?.forecast || []).map((item) => item.date),
     datasets: [
       {
         label: "Predicted Sales (Rs.)",
-
-        data: forecast?.forecast
-          ? forecast.forecast.map(
-              (item) =>
-                item.predicted_sales
-            )
-          : [],
-
-        borderColor: "#39a9a5",
-        backgroundColor: "#39a9a5",
+        data: (forecast?.forecast || []).map((item) => item.predicted_sales),
+        borderColor: COLORS[1],
+        backgroundColor: COLORS[1],
         tension: 0.3,
       },
     ],
   };
 
+  const hasChart = (key) =>
+    charts && charts[key] && Object.keys(charts[key]).length > 0;
+
+  // ------------------------------------------------------------ render
+
   return (
     <div className="dashboard">
-
-      {/* Header */}
       <header>
         <h1>Hisaab</h1>
-
-        <p>
-          AI-Powered Business Intelligence Copilot
-        </p>
+        <p>AI-Powered Business Intelligence Copilot</p>
       </header>
 
-
-      {/* File Upload Section */}
-      <div className="upload-section">
-
+      {/* Upload + dataset switcher */}
+      <div className="section upload-section">
         <h2>Upload Your Business Data</h2>
 
-        <input
-          type="file"
-          accept=".csv,.xlsx"
-          onChange={(e) =>
-            setSelectedFile(
-              e.target.files[0]
-            )
-          }
-        />
-
-        <button onClick={handleUpload}>
-          Upload File
-        </button>
-
-        <button onClick={handleCleanData}>
-          Clean My Data
-        </button>
-
-        <button onClick={handleDownload}>
-          Download Cleaned Data
-        </button>
-
-        <p>{message}</p>
-
-      </div>
-
-
-      {/* Business Overview */}
-      <h2>Business Overview</h2>
-
-      {analytics && (
-        <div className="cards">
-
-          <div className="card">
-
-            <h3>Total Sales</h3>
-
-            <h2>
-              Rs.{" "}
-              {analytics.total_sales.toLocaleString()}
-            </h2>
-
-          </div>
-
-
-          <div className="card">
-
-            <h3>Total Quantity</h3>
-
-            <h2>
-              {analytics.total_quantity}
-            </h2>
-
-          </div>
-
-
-          <div className="card">
-
-            <h3>Average Price</h3>
-
-            <h2>
-              Rs.{" "}
-              {analytics.average_price.toLocaleString()}
-            </h2>
-
-          </div>
-
-
-          <div className="card">
-
-            <h3>Best Selling Product</h3>
-
-            <h2>
-              {analytics.best_selling_product}
-            </h2>
-
-          </div>
-
-        </div>
-      )}
-
-
-      {/* Data Quality Report */}
-      <div className="section">
-
-        <h2>Data Quality Report</h2>
-
-        {dataQuality && (
-          <div className="cards">
-
-            <div className="card">
-
-              <h3>Total Rows</h3>
-
-              <p>
-                {dataQuality.total_rows}
-              </p>
-
-            </div>
-
-
-            <div className="card">
-
-              <h3>Total Columns</h3>
-
-              <p>
-                {dataQuality.total_columns}
-              </p>
-
-            </div>
-
-
-            <div className="card">
-
-              <h3>Missing Values</h3>
-
-              <p>
-                {dataQuality.missing_values}
-              </p>
-
-            </div>
-
-
-            <div className="card">
-
-              <h3>Duplicate Rows</h3>
-
-              <p>
-                {dataQuality.duplicate_rows}
-              </p>
-
-            </div>
-
-          </div>
-        )}
-
-      </div>
-
-
-      {/* Cleaning Result */}
-      {cleaningResult && (
-        <div className="section">
-
-          <h2>Cleaning Result</h2>
-
-          <div className="cards">
-
-            <div className="card">
-
-              <h3>Original Rows</h3>
-
-              <p>
-                {cleaningResult.original_rows}
-              </p>
-
-            </div>
-
-
-            <div className="card">
-
-              <h3>Rows After Cleaning</h3>
-
-              <p>
-                {cleaningResult.rows_after_cleaning}
-              </p>
-
-            </div>
-
-
-            <div className="card">
-
-              <h3>Duplicates Removed</h3>
-
-              <p>
-                {cleaningResult.duplicates_removed}
-              </p>
-
-            </div>
-
-
-            <div className="card">
-
-              <h3>Missing Values Remaining</h3>
-
-              <p>
-                {cleaningResult.missing_values_remaining}
-              </p>
-
-            </div>
-
-          </div>
-
-        </div>
-      )}
-
-
-      {/* Uploaded Data Preview */}
-      <h2>Uploaded Data Preview</h2>
-
-      {preview && (
-        <div className="preview-table">
-
-          <table>
-
-            <thead>
-
-              <tr>
-
-                {preview.columns.map(
-                  (column) => (
-                    <th key={column}>
-                      {column}
-                    </th>
-                  )
-                )}
-
-              </tr>
-
-            </thead>
-
-
-            <tbody>
-
-              {preview.rows.map(
-                (row, index) => (
-
-                  <tr key={index}>
-
-                    {preview.columns.map(
-                      (column) => (
-
-                        <td key={column}>
-                          {row[column]}
-                        </td>
-
-                      )
-                    )}
-
-                  </tr>
-
-                )
-              )}
-
-            </tbody>
-
-          </table>
-
-        </div>
-      )}
-
-
-      {/* Sales Analytics */}
-      <h2>Sales Analytics</h2>
-
-      {charts && (
-        <div className="charts">
-
-          <div className="chart-card">
-
-            <h3>
-              Sales by Product
-            </h3>
-
-            <Bar data={salesData} />
-
-          </div>
-
-
-          <div className="chart-card">
-
-            <h3>
-              Quantity by Product
-            </h3>
-
-            <Doughnut
-              data={quantityData}
-            />
-
-          </div>
-
-
-          <div className="chart-card">
-
-            <h3>
-              Sales Over Time
-            </h3>
-
-            <Line data={timeData} />
-
-          </div>
-
-        </div>
-      )}
-
-
-      {/* Sales Forecast */}
-      <div className="section">
-
-        <h2>7-Day Sales Forecast</h2>
-
-        {forecast?.error ? (
-          <p>{forecast.error}</p>
-        ) : forecast ? (
-          <>
-            <div className="chart-card">
-
-              <h3>
-                Predicted Sales for Next 7 Days
-              </h3>
-
-              <Line data={forecastData} />
-
-            </div>
-
-            <div className="cards">
-
-              {forecast.forecast &&
-                forecast.forecast.map(
-                  (item) => (
-
-                    <div
-                      className="card"
-                      key={item.date}
-                    >
-
-                      <h3>
-                        {item.date}
-                      </h3>
-
-                      <p>
-                        Rs.{" "}
-                        {item.predicted_sales.toLocaleString()}
-                      </p>
-
-                    </div>
-
-                  )
-                )}
-
-            </div>
-          </>
-        ) : (
-          <p>Loading forecast...</p>
-        )}
-
-      </div>
-
-
-      {/* AI Copilot */}
-      <div className="section">
-
-        <h2>Ask Hisaab</h2>
-
-        <p>
-          Ask questions about your business data.
-        </p>
-
-        <div
-          style={{
-            display: "flex",
-            gap: "10px",
-            alignItems: "center",
-            flexWrap: "wrap",
-          }}
-        >
-
+        <div className="toolbar">
           <input
-            type="text"
-            placeholder="Example: What are my total sales?"
-            value={copilotQuestion}
-            onChange={(e) =>
-              setCopilotQuestion(
-                e.target.value
-              )
-            }
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                handleCopilot();
-              }
-            }}
-            style={{
-              flex: "1",
-              minWidth: "300px",
-              padding: "12px",
-              fontSize: "16px",
-              border: "1px solid #ddd",
-              borderRadius: "8px",
-            }}
+            type="file"
+            accept=".csv,.xlsx,.xls"
+            onChange={(e) => setSelectedFile(e.target.files[0])}
+          />
+          <button onClick={handleUpload} disabled={busy}>
+            Upload File
+          </button>
+        </div>
+
+        {datasets.length > 0 && (
+          <div className="toolbar">
+            <label>
+              Dataset:{" "}
+              <select
+                value={datasetId || ""}
+                onChange={(e) => setDatasetId(Number(e.target.value))}
+              >
+                {datasets.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.rows} rows{d.is_cleaned ? ", cleaned" : ""})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button onClick={handleCleanData} disabled={busy}>
+              Clean My Data
+            </button>
+            <button
+              onClick={handleDownload}
+              disabled={!dataset?.is_cleaned}
+              title={dataset?.is_cleaned ? "" : "Clean the data first"}
+            >
+              Download Cleaned Data
+            </button>
+            <button className="secondary" onClick={handleDelete}>
+              Delete
+            </button>
+          </div>
+        )}
+
+        {message && <p className="message">{message}</p>}
+      </div>
+
+      {loaded && datasets.length === 0 && (
+        <p className="muted">
+          Upload a CSV or Excel file to get started. Column names can be in
+          English or Roman Urdu (e.g. Tareekh, Cheez, Adad, Qeemat, Raqam).
+        </p>
+      )}
+
+      {dataset && analytics && (
+        <>
+          {/* Business overview */}
+          <h2>Business Overview</h2>
+          <p className="muted">
+            {analytics.source === "cleaned"
+              ? "Based on cleaned data."
+              : "Based on the raw upload. Clean the data for accurate numbers."}
+            {analytics.sales_formula && ` Sales = ${analytics.sales_formula}.`}
+            {analytics.date_range &&
+              ` Period: ${analytics.date_range.start} to ${analytics.date_range.end}.`}
+          </p>
+
+          <div className="cards">
+            <div className="card">
+              <h3>Total Sales</h3>
+              <h2>{money(analytics.total_sales)}</h2>
+            </div>
+            <div className="card">
+              <h3>Total Quantity</h3>
+              <h2>{number(analytics.total_quantity)}</h2>
+            </div>
+            <div className="card">
+              <h3>Average Price</h3>
+              <h2>{money(analytics.average_price)}</h2>
+            </div>
+            <div className="card">
+              <h3>
+                Best Selling Product
+                {analytics.best_selling_by === "revenue" ? " (by sales)" : ""}
+              </h3>
+              <h2>{analytics.best_selling_product || "—"}</h2>
+            </div>
+          </div>
+
+          <ColumnMapping
+            dataset={dataset}
+            roleOptions={roleOptions}
+            onSave={handleSaveRoles}
           />
 
-          <button
-            onClick={handleCopilot}
-          >
-            Ask Hisaab
-          </button>
+          {/* Data quality */}
+          {dataQuality && (
+            <div className="section">
+              <h2>Data Quality Report</h2>
+              <div className="cards">
+                <div className="card">
+                  <h3>Total Rows</h3>
+                  <p>{dataQuality.total_rows}</p>
+                </div>
+                <div className="card">
+                  <h3>Total Columns</h3>
+                  <p>{dataQuality.total_columns}</p>
+                </div>
+                <div className="card">
+                  <h3>Missing Values</h3>
+                  <p>{dataQuality.missing_values}</p>
+                </div>
+                <div className="card">
+                  <h3>Duplicate Rows</h3>
+                  <p>{dataQuality.duplicate_rows}</p>
+                </div>
+              </div>
+            </div>
+          )}
 
-        </div>
+          <CleaningLog summary={dataset.cleaning_summary} log={cleaningLog} />
 
+          {/* Preview */}
+          {preview && (
+            <div className="section">
+              <h2>
+                Data Preview{" "}
+                <span className="muted small">
+                  ({preview.source === "cleaned" ? "cleaned" : "as uploaded"},
+                  first {preview.rows.length} rows)
+                </span>
+              </h2>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      {preview.columns.map((column) => (
+                        <th key={column}>{column}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.rows.map((row, index) => (
+                      <tr key={index}>
+                        {preview.columns.map((column) => (
+                          <td key={column}>{String(row[column])}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
-        {copilotAnswer && (
-          <div
-            className="card"
-            style={{
-              marginTop: "20px",
-            }}
-          >
-
-            <h3>
-              Hisaab Answer
-            </h3>
-
-            <p>
-              {copilotAnswer}
-            </p>
-
+          {/* Charts */}
+          <h2>Sales Analytics</h2>
+          <div className="charts">
+            {hasChart("sales_by_product") && (
+              <div className="chart-card">
+                <h3>Sales by Product</h3>
+                <Bar data={barData(charts.sales_by_product, "Sales (Rs.)")} />
+              </div>
+            )}
+            {hasChart("quantity_by_product") && (
+              <div className="chart-card">
+                <h3>Quantity by Product</h3>
+                <Doughnut data={quantityData} />
+              </div>
+            )}
+            {hasChart("sales_over_time") && (
+              <div className="chart-card">
+                <h3>Sales Over Time</h3>
+                <Line data={timeData} />
+              </div>
+            )}
+            {hasChart("sales_by_category") && (
+              <div className="chart-card">
+                <h3>Sales by Category</h3>
+                <Bar data={barData(charts.sales_by_category, "Sales (Rs.)")} />
+              </div>
+            )}
           </div>
-        )}
+          {charts &&
+            !hasChart("sales_by_product") &&
+            !hasChart("quantity_by_product") &&
+            !hasChart("sales_over_time") && (
+              <p className="muted">
+                No charts yet: Hisaab needs at least a product or date column
+                plus a quantity, price or amount column. Check the column
+                mapping above.
+              </p>
+            )}
 
-      </div>
+          {/* Forecast */}
+          <div className="section">
+            <h2>Sales Forecast</h2>
+            {forecast?.forecast ? (
+              <div className="chart-card">
+                <h3>Predicted Sales</h3>
+                <Line data={forecastData} />
+              </div>
+            ) : (
+              <p className="muted">Forecasting is coming in the next update.</p>
+            )}
+          </div>
 
+          {/* Copilot */}
+          <div className="section">
+            <h2>Ask Hisaab</h2>
+            <p className="muted">Ask questions about your business data.</p>
 
+            <div className="toolbar">
+              <input
+                type="text"
+                className="question"
+                placeholder="Example: What are my total sales?"
+                value={copilotQuestion}
+                onChange={(e) => setCopilotQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleCopilot();
+                }}
+              />
+              <button onClick={handleCopilot} disabled={asking}>
+                {asking ? "Thinking..." : "Ask Hisaab"}
+              </button>
+            </div>
+
+            {copilotResult && (
+              <div className="card answer">
+                <h3>Hisaab Answer</h3>
+                <p>{copilotResult.answer}</p>
+                {copilotResult.calculation && (
+                  <p className="muted small">
+                    How: {copilotResult.calculation}
+                    {copilotResult.source === "llm" && " (AI answer, not verified)"}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }
