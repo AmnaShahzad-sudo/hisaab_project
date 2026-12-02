@@ -8,6 +8,11 @@ import os
 from fastapi.middleware.cors import CORSMiddleware
 
 
+# Local LLM used by the Copilot fallback. Override with the HISAAB_LLM_MODEL
+# environment variable, e.g. "qwen2.5:7b" or "llama3.1".
+LLM_MODEL = os.getenv("HISAAB_LLM_MODEL", "llama3.1")
+
+
 app = FastAPI(title="Hisaab API")
 
 
@@ -656,245 +661,169 @@ def copilot(question: str):
 
     question_lower = question.lower().strip()
 
-    # 1. Percentage of total quantity from a product
-    if (
-        "percentage" in question_lower
-        or "what percent" in question_lower
-        or "what percentage" in question_lower
+    def reply(answer, calculation):
+        # "calculation" tells the user how the number was produced (traceability)
+        return {
+            "question": question,
+            "answer": answer,
+            "calculation": calculation,
+            "source": "rule",
+        }
+
+    def missing(what):
+        return reply(
+            f"I can't answer that because your data has no {what}.",
+            f"Needed {what}, which was not found in the uploaded file.",
+        )
+
+    def has_any(words):
+        return any(word in question_lower for word in words)
+
+    quantity_by_product = data_summary.get("quantity_by_product", {})
+    sales_by_product = data_summary.get("sales_by_product", {})
+
+    # Find a product named in the question (longest name first, so
+    # "Shirt XL" wins over "Shirt")
+    product = None
+    for name in sorted(
+        set(quantity_by_product) | set(sales_by_product),
+        key=lambda n: len(str(n)),
+        reverse=True,
     ):
+        if str(name).lower() in question_lower:
+            product = name
+            break
 
-        for product, quantity in data_summary.get(
-            "quantity_by_product", {}
-        ).items():
+    # Which measure is the user asking about?
+    asks_quantity = has_any(
+        ["quantity", "units", "unit ", "pieces", "how many", "items sold"]
+    )
+    asks_money = has_any(
+        ["sales", "revenue", "money", "made", "earn", "generate",
+         "income", "how much did i sell", "rs.", "pkr"]
+    )
+    asks_percent = has_any(["percent", "%", "share", "proportion"])
 
-            if product.lower() in question_lower:
+    # 1. Percentage share of one product (quantity or sales)
+    if asks_percent and product is not None:
 
-                total = data_summary["total_quantity"]
+        if asks_money and not asks_quantity:
+            if product not in sales_by_product or not data_summary.get("total_sales"):
+                return missing("Price and Quantity columns to calculate sales")
+            amount = sales_by_product[product]
+            total = data_summary["total_sales"]
+            return reply(
+                f"{product} contributed {amount / total * 100:.2f}% "
+                f"of your total sales.",
+                f"Sales of {product} (Rs. {amount:,.0f}) / total sales "
+                f"(Rs. {total:,.0f}) x 100, where sales = Price x Quantity.",
+            )
 
-                percentage = (quantity / total) * 100
-
-                return {
-                    "question": question,
-                    "answer": (
-                        f"{product} contributed "
-                        f"{percentage:.2f}% of your total quantity sold."
-                    )
-                }
-
-    # 2. Percentage of total sales from a product
-    if (
-        "percentage of my total sales" in question_lower
-        or "percentage of total sales" in question_lower
-        or "percent of my total sales" in question_lower
-        or "percent of total sales" in question_lower
-    ):
-
-        for product, amount in data_summary.get(
-            "sales_by_product", {}
-        ).items():
-
-            if product.lower() in question_lower:
-
-                total = data_summary["total_sales"]
-
-                percentage = (amount / total) * 100
-
-                return {
-                    "question": question,
-                    "answer": (
-                        f"{product} contributed "
-                        f"{percentage:.2f}% of your total sales."
-                    )
-                }
-
-    # 3. Sales for a month
-    if (
-        "how much did i sell" in question_lower
-        or "sales in" in question_lower
-        or "sold in" in question_lower
-        or "sales for" in question_lower
-    ):
-
-        for month, amount in data_summary.get(
-            "sales_by_month", {}
-        ).items():
-
-            if month.lower() in question_lower:
-
-                return {
-                    "question": question,
-                    "answer": (
-                        f"Your total sales for {month} "
-                        f"were Rs. {amount:,.0f}."
-                    )
-                }
-
-    # 4. Total quantity sold
-    if (
-        "total quantity" in question_lower
-        or "total units" in question_lower
-        or "quantity sold" in question_lower
-        or "how many units did i sell" in question_lower
-        or "total number of units" in question_lower
-    ):
-
+        if product not in quantity_by_product or not data_summary.get("total_quantity"):
+            return missing("Quantity column")
+        quantity = quantity_by_product[product]
         total = data_summary["total_quantity"]
+        return reply(
+            f"{product} contributed {quantity / total * 100:.2f}% "
+            f"of your total quantity sold.",
+            f"Units of {product} ({int(quantity)}) / total units "
+            f"({total}) x 100.",
+        )
 
-        return {
-            "question": question,
-            "answer": (
-                f"You sold a total of {total} units."
+    # 2. Sales for a specific month
+    if has_any(["sell", "sold", "sales", "revenue"]):
+        for month, amount in data_summary.get("sales_by_month", {}).items():
+            if month.lower() in question_lower:
+                return reply(
+                    f"Your total sales for {month} were Rs. {amount:,.0f}.",
+                    f"Sum of Price x Quantity for all rows dated in {month}.",
+                )
+
+    # 3. A question about one specific product
+    if product is not None:
+
+        if asks_quantity or not asks_money:
+            if product in quantity_by_product:
+                quantity = quantity_by_product[product]
+                return reply(
+                    f"You sold {int(quantity)} units of {product}.",
+                    f"Sum of Quantity for rows where Product = {product}.",
+                )
+
+        if product in sales_by_product:
+            amount = sales_by_product[product]
+            return reply(
+                f"{product} made Rs. {amount:,.0f} in sales.",
+                f"Sum of Price x Quantity for rows where Product = {product}.",
             )
-        }
 
-    # 5. Total sales
-    if "total sales" in question_lower:
+        return missing("Quantity or Price column for products")
 
-        return {
-            "question": question,
-            "answer": (
-                f"Your total sales are "
-                f"Rs. {data_summary['total_sales']:,.0f}."
-            )
-        }
+    # 4. Average price
+    if has_any(["average price", "average cost", "avg price", "mean price"]):
+        if "average_price" not in data_summary:
+            return missing("Price column")
+        return reply(
+            f"The average price is Rs. {data_summary['average_price']:,.2f}.",
+            "Mean of the Price column across all rows.",
+        )
 
-    # 6. Most units sold
-    if (
-        "sold the most" in question_lower
-        or "sold most" in question_lower
-        or "most units" in question_lower
-        or "best selling" in question_lower
-        or "best-selling" in question_lower
-        or "highest quantity" in question_lower
-        or "highest number of units" in question_lower
-    ):
+    # 5. Lowest revenue product
+    if has_any(["lowest revenue", "least revenue", "lowest sales",
+                "least sales", "least money", "worst selling",
+                "worst-selling"]):
+        if "lowest_revenue_product" not in data_summary:
+            return missing("Product, Price and Quantity columns")
+        return reply(
+            f"{data_summary['lowest_revenue_product']} had the lowest sales "
+            f"revenue, with Rs. {data_summary['lowest_revenue_amount']:,.0f}.",
+            "Sales (Price x Quantity) summed per product; smallest total.",
+        )
 
-        product = data_summary["best_selling_product"]
+    # 6. Highest revenue product
+    if has_any(["most money", "most revenue", "highest revenue",
+                "made the most", "highest sales", "most sales"]):
+        if "highest_revenue_product" not in data_summary:
+            return missing("Product, Price and Quantity columns")
+        return reply(
+            f"{data_summary['highest_revenue_product']} made the most money, "
+            f"with Rs. {data_summary['highest_revenue_amount']:,.0f} in sales.",
+            "Sales (Price x Quantity) summed per product; largest total.",
+        )
 
-        quantity = data_summary["best_selling_quantity"]
+    # 7. Most units sold
+    if has_any(["sold the most", "sold most", "most units", "best selling",
+                "best-selling", "highest quantity",
+                "highest number of units", "most popular"]):
+        if "best_selling_product" not in data_summary:
+            return missing("Product and Quantity columns")
+        return reply(
+            f"{data_summary['best_selling_product']} sold the most, with "
+            f"{data_summary['best_selling_quantity']} units sold.",
+            "Quantity summed per product; largest total.",
+        )
 
-        return {
-            "question": question,
-            "answer": (
-                f"{product} sold the most, "
-                f"with {quantity} units sold."
-            )
-        }
+    # 8. Total quantity sold
+    if has_any(["total quantity", "total units", "quantity sold",
+                "how many units did i sell", "total number of units"]):
+        if "total_quantity" not in data_summary:
+            return missing("Quantity column")
+        return reply(
+            f"You sold a total of {data_summary['total_quantity']} units.",
+            "Sum of the Quantity column across all rows.",
+        )
 
-    # 7. Specific product revenue
-    money_words = [
-        "money",
-        "revenue",
-        "sales amount",
-        "sales value",
-        "made",
-        "generate"
-    ]
+    # 9. Total sales
+    if has_any(["total sales", "total revenue", "how much did i sell",
+                "total income"]):
+        if "total_sales" not in data_summary:
+            return missing("Price and Quantity columns to calculate sales")
+        return reply(
+            f"Your total sales are Rs. {data_summary['total_sales']:,.0f}.",
+            "Sum of Price x Quantity across all rows.",
+        )
 
-    if any(
-        word in question_lower
-        for word in money_words
-    ):
-
-        for product, amount in data_summary.get(
-            "sales_by_product", {}
-        ).items():
-
-            if product.lower() in question_lower:
-
-                return {
-                    "question": question,
-                    "answer": (
-                        f"{product} made "
-                        f"Rs. {amount:,.0f} in sales."
-                    )
-                }
-
-    # 8. Specific product quantity
-    quantity_words = [
-        "how many units",
-        "quantity",
-        "units of"
-    ]
-
-    if any(
-        word in question_lower
-        for word in quantity_words
-    ):
-
-        for product, quantity in data_summary.get(
-            "quantity_by_product", {}
-        ).items():
-
-            if product.lower() in question_lower:
-
-                return {
-                    "question": question,
-                    "answer": (
-                        f"You sold {int(quantity)} units "
-                        f"of {product}."
-                    )
-                }
-
-    # 9. Lowest revenue
-    if (
-        "lowest revenue" in question_lower
-        or "least revenue" in question_lower
-        or "lowest sales" in question_lower
-        or "least sales" in question_lower
-        or "lowest sales revenue" in question_lower
-        or "least money" in question_lower
-        or "least amount" in question_lower
-    ):
-
-        product = data_summary["lowest_revenue_product"]
-
-        amount = data_summary["lowest_revenue_amount"]
-
-        return {
-            "question": question,
-            "answer": (
-                f"{product} had the lowest sales revenue, "
-                f"with Rs. {amount:,.0f}."
-            )
-        }
-
-    # 10. Highest revenue
-    if (
-        "most money" in question_lower
-        or "most revenue" in question_lower
-        or "highest revenue" in question_lower
-        or "made the most" in question_lower
-    ):
-
-        product = data_summary["highest_revenue_product"]
-
-        amount = data_summary["highest_revenue_amount"]
-
-        return {
-            "question": question,
-            "answer": (
-                f"{product} made the most money, "
-                f"with Rs. {amount:,.0f} in sales."
-            )
-        }
-
-    # 11. Average price
-    if (
-        "average price" in question_lower
-        or "average cost" in question_lower
-        or "average amount" in question_lower
-    ):
-
-        return {
-            "question": question,
-            "answer": (
-                f"The average price is "
-                f"Rs. {data_summary['average_price']:,.2f}."
-            )
-        }
-
-    # 12. Other questions -> Qwen
+    # 10. Other questions -> local LLM through Ollama
     prompt = f"""
 You are Hisaab, a business data assistant.
 
@@ -914,19 +843,35 @@ User question:
 {question}
 """
 
-    response = chat(
-        model="qwen2.5:0.5b",
-        messages=[
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ]
-    )
+    try:
+        response = chat(
+            model=LLM_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        )
+        answer = response["message"]["content"]
 
-    answer = response["message"]["content"]
+    except Exception as error:
+        return {
+            "question": question,
+            "answer": (
+                "The AI assistant is not available right now. "
+                f"Make sure Ollama is running and the model '{LLM_MODEL}' "
+                f"is installed (ollama pull {LLM_MODEL})."
+            ),
+            "calculation": None,
+            "source": "error",
+            "detail": str(error),
+        }
 
     return {
         "question": question,
-        "answer": answer
+        "answer": answer,
+        "calculation": "Answered by the AI model from the data summary; "
+                       "not checked by a rule.",
+        "source": "llm",
     }
