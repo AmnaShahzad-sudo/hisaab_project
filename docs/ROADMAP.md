@@ -1,45 +1,81 @@
 # Hisaab — Engineering Roadmap (Dec 2026 → Jun 2027)
 
-How to take the current prototype to the system described in the proposal:
+How to take the prototype to the system described in the proposal:
 register photo / messy CSV → cleaned data → dynamic dashboards + forecasts → a Copilot whose answers carry their own evidence.
 
-> **Status (2 Dec 2026):** branch `feat/datasets-schema` covers Steps 1–3 (datasets in SQLite, column-role detection with mapping screen, cleaning with change log), part of Step 4 (dashboard driven by roles, monthly/daily grain, category chart) and moves the Copilot onto detected roles. Section 1 below describes the code *before* that change.
+---
+
+## 0. Progress — updated 5 Dec 2026
+
+**Part 1 (due 20 Dec): about two-thirds done.** The data pipeline, dashboard, UI and Copilot are built and merged (PRs #1–#5). Still open: forecast, OCR prototype, and the report/demo material. **15 days left.**
+
+### Proposal requirements
+
+| ID | Requirement | Status | Where |
+|---|---|---|---|
+| R01 | Upload CSV/Excel with automatic schema detection | ✅ Done | `ingest.py`, `schema_detect.py`, Data page |
+| R02 | Register photo → editable grid | ⏳ Not started (Part 1 prototype due) | Amna |
+| R03 | OCR review screen, low-confidence cells flagged | ⏳ Not started (simple version in Part 1) | Amna |
+| R04 | Cleaning + change log | ✅ Done | `cleaning.py`, Data → Cleaning tab |
+| R05 | Automatic dashboards | ✅ Done (anomaly flags still open) | Dashboard page |
+| R06 | Plain-language questions via a validated query | ✅ Done (no "recommendation" or chart in answers yet) | `copilot.py`, `nl2sql.py` |
+| R07 | Trace: data slice, time range, calculation, confidence | 🟡 Partly: calculation, SQL, rows, filter shown; **confidence score missing** | Chat "How was this calculated?" |
+| R08 | Forecasts vs naïve baseline | ⏳ Not started (placeholder card on Dashboard) | Dawar |
+| R09 | Export cleaned data | 🟡 CSV done; Excel (.xlsx) export missing | Data page |
+| R10 | Answers in ~10 s | 🟡 Rules instant; SQL answers 10–20 s on a laptop CPU (see §7) | `llm.py` |
+| R11 | Auth + per-user isolation | ⏳ Part 2 | — |
+| R12 | Usable without training (SUS ≥ 70) | ⏳ Part 2 pilot | — |
+| R13 | SQL database connector | Could — only if time permits | — |
+
+### Evaluation targets
+
+| Target | Now |
+|---|---|
+| NL-to-SQL execution accuracy ≥ 80% on 100+ questions | **12/12 (100%)** on 12 questions — `python backend/eval/eval_nl2sql.py`; needs 30 by 20 Dec, 100 in Part 2 |
+| OCR cell accuracy ≥ 90% | not measured yet |
+| Forecast beats naïve / seasonal-naïve | not measured yet |
+| Response time < 10 s | rules instant; SQL median 15.5 s (CPU) |
+| SUS ≥ 70 with 10+ users | Part 2 |
+
+### Done so far (merged into `main`)
+
+| PR | What |
+|---|---|
+| #1 | Copilot rule fixes (wrong % answers, crashes on missing columns), answers show their calculation |
+| #2 | Datasets in SQLite, column-role detection (English + Roman Urdu), mapping screen, messy-file reading, cleaning with change log, README, samples, tests |
+| #3 | Date/product/category filters, floating chat window, customer questions |
+| #4 | Redesign: sidebar app (Dashboard, Data, Ask Hisaab), KPI cards with change vs previous period, drag-and-drop upload |
+| #5 | Copilot → validated SQL (sqlglot, read-only, private table, self-correction), results table + SQL in chat, gold question set + accuracy script |
+
+48 automated tests, all passing (`cd backend; python -m pytest`).
+
+### Next: 5 → 20 Dec
+
+| When | Dawar | Amna | Areesha |
+|---|---|---|---|
+| **5–10 Dec** | `/forecast` endpoint: daily/weekly revenue, naïve + moving-average/linear forecast for the next 7 days, MAPE vs naïve on the last weeks (`backend/forecasting.py`, tests) | Collect 15–30 register photos (with consent); hand-type 5 of them into CSV as ground truth; try Tesseract + a local vision model (e.g. `ollama pull llama3.2-vision`) | Grow gold set to 30 questions over 2–3 sample files; README screenshots; start design doc (architecture diagram, DB schema) |
+| **11–15 Dec** | Forecast page (sidebar "Forecast"): chart with history + forecast, error vs naïve shown honestly; Excel (.xlsx) export | `POST /ocr` → grid `{rows: [[{text, confidence}]]}`; "Scan register" page showing the grid with low-confidence cells coloured; "Save as dataset" sends it through upload → mapping → cleaning | Survey analysis charts (Q4, Q8, Q11–Q13) for the report; optional: confidence score = agreement of 3 generated queries |
+| **16–17 Dec** | Feature freeze, bug fixes, merge everything | OCR accuracy on the 5 labelled photos (cell exact match, CER) | Run eval on 30 questions; numbers into the report |
+| **18–19 Dec** | **All:** slides, demo script, rehearsal on one laptop with Ollama warmed up, backup screen recording | | |
+| **20 Dec** | **Evaluation** | | |
+
+**Dec 20 checklist**
+- [x] Upload 5+ different messy files and the dashboard still makes sense (no hard-coded columns)
+- [x] Column-mapping screen and cleaning change log visible in the UI
+- [x] Copilot: rule answers correct and traced; NL2SQL answers extra questions with SQL shown
+- [x] README so anyone can run it
+- [ ] Simple forecast working, with error vs naïve shown
+- [ ] OCR prototype: photo → table on sample registers, with first accuracy numbers
+- [ ] Gold question set at 30, accuracy reported
+- [ ] Survey analysis charts, design doc, slides, demo script
+
+**Demo tips:** start the backend 2–3 minutes early (it warms up the AI model); keep Ollama running; free port 8000; have the sample files from `data/samples/` ready; record a backup video of the full flow in case the laptop is slow on the day.
 
 ---
 
-## 1. Where the code is today
+## 1. Starting point (2 Dec 2026, before PRs #1–#5)
 
-**What works**
-- FastAPI backend (`backend/main.py`) with upload, clean, download, summary, analytics, charts, preview, data-quality endpoints.
-- React + Chart.js dashboard (`frontend/src/app.js`) that uploads, cleans, shows KPI cards, a data-quality report, a preview table and 3 charts.
-- Frontend builds (`npm install && npm start`).
-- **New (commit 982017f):** `POST /copilot` — 11 keyword rules (totals, best/worst product, % share, monthly sales, average price) and a fallback to a local LLM (`qwen2.5:0.5b` via Ollama) that sees a summary dict. Frontend now has a Copilot box and a forecast section.
-
-**Issues in the new Copilot commit**
-- Frontend calls `GET /forecast`, but **the backend has no `/forecast` endpoint** (only an unused `LinearRegression` import) → forecast section always errors. Probably not committed yet.
-- "What percentage of total sales came from Shirt?" hits rule 1 (any "percentage") and returns the **quantity** share — wrong answer. Rule 2 is reachable only with the word "percent".
-- "Quantity sold of Shirt" hits rule 4 and returns the overall total, not Shirt's.
-- Rules read `data_summary["total_quantity"]` etc. directly → crash (500) when the file has no `Quantity`/`Price` columns.
-- Same hard-coded `Date/Product/Quantity/Price` columns as the rest; answers have no trace (which rows, which calculation).
-- A 0.5B model will invent numbers; it only sees totals, so filtered questions ("sales of Shirt in January") can't be answered correctly.
-- New setup requirements not documented anywhere: `pip install ollama scikit-learn`, install the Ollama app, `ollama pull qwen2.5:0.5b`.
-
-**Why it is not "dynamic" yet** — these are the things to fix first:
-
-| Problem | Where | Effect |
-|---|---|---|
-| Column names are hard-coded: `Date`, `Product`, `Quantity`, `Price` | `/analytics`, `/charts`, `/clean-data` | Any real file (e.g. `item, qty, rate, amount, tareekh`) shows zeros / empty charts |
-| One global `current_file` variable + "latest file in folder" | `get_current_file()` | No users, no history, two people uploading overwrite each other |
-| Data lives in CSV files on disk, re-read on every request | all endpoints | Can't run SQL for the Copilot, slow on bigger files, no isolation |
-| `/check-data` always reads `data/raw/test_sales.csv` | `main.py` | Ignores uploaded data |
-| Cleaning fills missing numbers with `0` | `/clean-data` | Silently distorts totals/averages; no change log (proposal R04 requires one) |
-| Errors are returned as HTTP 200 `{"error": ...}` | all | Frontend can't tell success from failure reliably |
-| Paths are relative (`data/raw`) | backend | Only works if uvicorn is started from the repo root |
-| API URL `http://127.0.0.1:8000` repeated in code; page reloads after upload | `app.js` | Breaks on deployment; clunky UX |
-| `import "./App.css"` but file is `app.css` | `app.js` | Works on Windows, **fails on Linux/Docker/cloud** |
-| No README, `requirements.txt`, `.env.example`, tests | repo | Teammates can't set up the same environment |
-
----
+For the report's "before/after": the first prototype hard-coded `Date/Product/Quantity/Price`, kept one global "current file" on disk, filled missing values with 0 and had no change log, returned errors as HTTP 200, had a keyword chatbot with wrong percentage answers and crashes on missing columns, a `/forecast` call with no backend endpoint, and no README, requirements or tests. All of these are fixed.
 
 ## 2. Target architecture
 
@@ -70,13 +106,13 @@ The single most important idea: **every uploaded dataset becomes a real SQL tabl
 
 ## 3. Making it dynamic — step by step
 
-### Step 1 · Persistence + datasets (replace `current_file`)
+### Step 1 · Persistence + datasets — ✅ done (PR #2)
 - Add SQLAlchemy + SQLite (`hisaab.db`). Tables: `users`, `datasets(id, user_id, name, original_filename, table_name, row_count, created_at, status)`.
 - On upload: read with pandas → write rows with `df.to_sql(f"ds_{id}", engine)` → store raw file under `storage/<user_id>/<dataset_id>/`.
 - Every endpoint takes a `dataset_id`: `GET /datasets/{id}/preview`, `/datasets/{id}/dashboard`, etc.
 - Frontend: a dataset list/switcher instead of "latest file".
 
-### Step 2 · Column-role detection (the core of "dynamic")
+### Step 2 · Column-role detection — ✅ done (PR #2; LLM fallback for unknown columns not needed so far)
 Define business **roles**: `date`, `item/product`, `category`, `quantity`, `unit_price`, `amount/total`, `customer/party`, `payment_type`, `cost`.
 
 `schema_detect.py` assigns roles in 3 passes:
@@ -88,13 +124,13 @@ Then a **mapping screen** in the UI: "We think `rate` = Unit price (92%). Correc
 
 Derived metrics: if `amount` missing but `qty` + `unit_price` exist → `revenue = qty × unit_price`; if only `amount` exists, use it directly.
 
-### Step 3 · Cleaning with a change log (R04)
+### Step 3 · Cleaning with a change log (R04) — ✅ done (PR #2; per-rule undo not built)
 - Normalize headers, trim whitespace, unify case of product names ("Shirt " / "shirt" → "Shirt").
 - Parse dates with `dayfirst=True` (Pakistani format `02/12/2026`), numbers with commas/“Rs.” stripped.
 - Duplicates removed; **missing numbers left as NULL and flagged**, not set to 0 (or imputed only where the user chooses).
 - Every change written to `cleaning_log(dataset_id, row, column, old_value, new_value, rule)`. Show it in the UI and allow undo per rule.
 
-### Step 4 · Dynamic dashboard (R05)
+### Step 4 · Dynamic dashboard (R05) — ✅ done (PRs #2–#4; anomaly flags open)
 - Backend returns a list of **chart specs** chosen from available roles, e.g.
   `{type:"line", title:"Revenue over time", x:"date", y:"revenue", agg:"sum", grain:"day|week|month", data:[...]}`.
   - date + revenue → revenue trend (auto grain by span)
@@ -106,7 +142,7 @@ Derived metrics: if `amount` missing but `qty` + `unit_price` exist → `revenue
 - KPI cards also come from the backend list, so a file without `Price` simply shows different cards instead of `0`.
 - This directly answers survey Q9 (daily/weekly/monthly sales, best/least sellers, period comparisons).
 
-### Step 5 · NLP Copilot with traceability (R06, R07) — Areesha
+### Step 5 · NLP Copilot with traceability (R06, R07) — Areesha — ✅ steps 1–5 done (PR #5); confidence, query log and "why" breakdown open
 Pipeline in `nl2sql.py`:
 1. **Context**: table name, columns + roles + 3 sample values each, date range of the data, a few few-shot examples.
 2. **Generate SQL** with the LLM (ask for JSON: `{sql, tables, columns, time_range, explanation}`).
@@ -119,18 +155,18 @@ Pipeline in `nl2sql.py`:
 
 Start the **100-question gold set now** (question, gold SQL, difficulty, type) — it is both your test suite and your RQ2 evidence.
 
-### Step 6 · Forecasting (R08) — Dawar
+### Step 6 · Forecasting (R08) — Dawar — ⏳ next
 - Aggregate revenue/quantity per day or week from the semantic layer.
 - Models: naive, seasonal-naive, Holt-Winters (ETS), ARIMA (`statsmodels`). Rolling-origin evaluation; report MAPE + MASE vs. baselines; pick the best per series.
 - Fewer than 2 seasonal cycles → documented fallback (e.g. naive/mean) and say so in the UI.
 
-### Step 7 · Register OCR + review screen (R02, R03) — Amna
+### Step 7 · Register OCR + review screen (R02, R03) — Amna — ⏳ next
 - `ocr.py`: OpenCV deskew → contrast → ruled-line detection → cell crops.
 - Run baselines on the same images: Tesseract, PaddleOCR, and a vision-language model (send the photo, ask for a JSON table with per-cell confidence).
 - Output a grid `{rows:[[{text, confidence, bbox}]]}`; cells below threshold highlighted in a React review grid (editable). On save → goes through Steps 2–3 like any CSV.
 - Build the labelled test set early (photo + ground-truth CSV, split by shop).
 
-### Step 8 · Auth, security, deployment (R11)
+### Step 8 · Auth, security, deployment (R11) — Part 2
 - JWT auth (`fastapi-users` or simple `passlib` + `python-jose`), every query filtered by `user_id`.
 - Secrets in `.env` (never committed), `.env.example` in repo.
 - Docker Compose (backend, frontend, postgres) on a small VM with HTTPS.
@@ -139,33 +175,15 @@ Start the **100-question gold set now** (question, gold SQL, difficulty, type) �
 
 ## 4. Plan — Part 1 (by 20 Dec 2026) and Part 2 (next semester)
 
-### Part 1 · FYP-I — due 20 Dec 2026 (~2.5 weeks)
-
-Goal for the Dec 20 evaluation: **any messy CSV/Excel goes in → columns understood → cleaned with a change log → a dashboard that adapts to the file**, plus working *prototypes* of the two AI parts (OCR and Copilot) on a few examples, and the survey results. That is "half" of the proposal and a solid demo.
-
-| Week | Dawar (data pipeline, dashboard) | Amna (OCR) | Areesha (Copilot, UI) |
-|---|---|---|---|
-| **2–7 Dec** | Repo hygiene (§5); SQLAlchemy + SQLite; `datasets` table; upload → `ds_<id>` table; endpoints take `dataset_id` | Collect 15–30 register photos (with consent); OpenCV preprocessing notebook (deskew, contrast) | `api.js` base URL, react-router pages, dataset list/switcher; close the survey and export responses. Ask Dawar/Amna to commit the missing `/forecast` endpoint |
-| **8–14 Dec** | `schema_detect.py` (synonyms + value profiling) with tests on ~10 messy files; cleaning rules + `cleaning_log` | Run Tesseract + a vision-language model on the photos → CSV; measure accuracy on 5 hand-labelled photos | Fix Copilot rule order + missing-column crashes; add a `trace` field to every rule answer (columns, filter, formula). Then NL2SQL **prototype** behind the rules: question → SQL → `sqlglot` SELECT-only check → read-only execute → answer with SQL shown (try a bigger local model, e.g. qwen2.5 7B/coder, or a cloud API) |
-| **15–20 Dec** | Chart-spec dashboard (charts chosen from detected columns) + date-range filter; freeze and bug-fix | Photo-upload page that shows the extracted table (low-confidence cells coloured) | Start gold question set (30 questions + SQL); survey charts for the report; demo script and slides |
-
-**Dec 20 checklist**
-- [ ] Upload 5+ different messy files and the dashboard still makes sense (no hard-coded columns)
-- [ ] Column-mapping screen and cleaning change log visible in the UI
-- [ ] OCR prototype: photo → table on sample registers, with first baseline numbers
-- [ ] Copilot: rule answers correct and traced; NL2SQL prototype answers ~10 extra questions with SQL shown
-- [ ] Simple forecast endpoint working (linear trend is fine for Part 1; proper baselines in Part 2)
-- [ ] Survey analysis (charts for Q4, Q8, Q11–Q13), design doc (architecture, DB schema), README so anyone can run it
-
-Not in Part 1: auth, proper forecasting baselines, deployment, confidence scores, full evaluation.
+Part 1 status and the plan to 20 Dec are in **§0** at the top.
 
 ### Part 2 · FYP-II — next semester (2-week sprints; align dates to the calendar)
 
 | Sprint | Dawar | Amna | Areesha |
 |---|---|---|---|
-| S1 | Auth (JWT) + per-user isolation | PaddleOCR baseline, ruled-line/cell detection, per-cell confidence | Self-correction loop, query log, trace panel (slice, time range, calculation) |
-| S2 | Forecasting: naive, seasonal-naive, ETS, ARIMA, rolling-origin eval | Editable review grid → saved as a dataset (goes through mapping + cleaning) | Consistency-based confidence (3 candidates); decline when low |
-| S3 | Forecast UI + fallback for short history; anomaly flags | Label test set, split by shop | "Why" driver breakdown (volume / price / mix); gold set → 100 |
+| S1 | Auth (JWT) + per-user isolation | PaddleOCR baseline, ruled-line/cell detection, per-cell confidence | Query log; confidence score (agreement of 3 generated queries), decline when low |
+| S2 | Forecasting: naive, seasonal-naive, ETS, ARIMA, rolling-origin eval | Editable review grid → saved as a dataset (goes through mapping + cleaning) | "Why did sales drop?" driver breakdown (volume / price / mix); short recommendation + chart in answers |
+| S3 | Forecast UI + fallback for short history; anomaly flags | Label test set, split by shop | Gold set → 100 (some written by pilot shop owners); faster model decision (§7) |
 | S4 | Excel export; Docker Compose + PostgreSQL; deploy with HTTPS | OCR eval: cell accuracy, CER, accuracy vs. review rate | NL2SQL eval: execution accuracy by difficulty, ablation without validation, BIRD subset |
 | S5–S6 | Pilot with ≥10 users: SUS, with/without-trace study, calibration (ECE, AUROC), response time (median/p95 < 10 s), fixes | | |
 | Final weeks | Final report, user manual, demo | | |
@@ -174,7 +192,7 @@ Rule of thumb: **every sprint ends with something demo-able to the supervisor an
 
 ---
 
-## 5. Do first (repo hygiene, 2–4 Dec)
+## 5. Repo hygiene — ✅ done (2 Dec)
 
 1. `backend/requirements.txt` (fastapi, uvicorn[standard], pandas, openpyxl, python-multipart, sqlalchemy, sqlglot, python-dotenv, pytest).
 2. `README.md` with setup: `python -m venv .venv`, `pip install -r backend/requirements.txt`, `uvicorn backend.main:app --reload`, `cd frontend && npm install && npm start`.
@@ -208,6 +226,6 @@ Aim for 40–60 responses, export to CSV, and — nice touch — load the survey
 ---
 
 ## 7. Choices to settle with the supervisor
-- **LLM provider**: one cloud API (budget PKR 55k covers it if prompts stay small and results are cached) + an open-source fallback (e.g. a local model via Ollama) for the "API unavailable" risk.
+- **LLM provider (affects R10, < 10 s answers)**: the local `llama3.1` on a laptop CPU gives correct SQL (12/12) but takes 10–20 s. Options: (a) a cloud API, ~1–3 s, fits the PKR 55k budget if prompts stay small; (b) a smaller local coder model (e.g. `qwen2.5-coder:3b`), faster but re-measure accuracy; (c) a GPU machine for the demo. `backend/llm.py` is the only file to change. Keep Ollama as the offline fallback either way.
 - **Charts**: proposal says Plotly, code uses Chart.js — either is fine; pick one and update the proposal or code.
 - **Bundler**: current webpack setup works; Vite is simpler if you want to switch early (it's already on port 5173).
