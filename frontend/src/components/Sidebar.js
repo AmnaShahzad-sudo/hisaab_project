@@ -3,12 +3,12 @@ import React from "react";
 export const PAGES = [
   { id: "dashboard", label: "Dashboard", icon: "ti-layout-dashboard" },
   { id: "data", label: "Data", icon: "ti-database" },
+  { id: "forecast", label: "Forecast", icon: "ti-trending-up" },
   { id: "chat", label: "Ask Hisaab", icon: "ti-message-circle" },
 ];
 
-// Part 2 features, shown so the jury sees where the product is heading
+// Future features, shown so users can see where the product is heading
 const COMING_SOON = [
-  { label: "Forecast", icon: "ti-trending-up" },
   { label: "Scan register", icon: "ti-scan" },
 ];
 
@@ -16,11 +16,8 @@ function Sidebar({ page, onNavigate }) {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-mark">H</div>
-        <div>
-          <div className="brand-name">Hisaab</div>
-          <div className="brand-tag">BI Copilot</div>
-        </div>
+        <img className="brand-logo" src="/hisaab-logo.png" alt="Hisaab" />
+        <div className="brand-tag">BUSINESS INTELLIGENCE</div>
       </div>
 
       <nav className="nav">

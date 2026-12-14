@@ -1,51 +1,72 @@
-"""
-The one place Hisaab talks to a language model (local Ollama for now).
-
-Change the model with the HISAAB_LLM_MODEL environment variable, e.g.
-"qwen2.5:7b", "qwen2.5-coder:7b" or "llama3.1" (default). Swapping in a
-cloud API later only means changing the two functions below.
-"""
+"""OpenRouter client for Hisaab's language-model requests."""
 
 import json
 import os
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
-LLM_MODEL = os.getenv("HISAAB_LLM_MODEL", "llama3.1")
+from dotenv import load_dotenv
 
-# keep the model in memory between questions (loading it takes ~1-2 min on
-# a laptop without a GPU)
-KEEP_ALIVE = os.getenv("HISAAB_LLM_KEEP_ALIVE", "30m")
+load_dotenv()
+
+LLM_MODEL = os.getenv("HISAAB_LLM_MODEL", "openai/gpt-4o-mini")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
 class ModelUnavailable(RuntimeError):
-    """Ollama is not running, or the model is not installed."""
-
-
-def warm_up():
-    """Load the model in the background so the first question is not slow."""
-    try:
-        _chat([{"role": "user", "content": "ok"}], json_mode=False)
-    except Exception:
-        pass  # Ollama not running: rule answers still work
+    """OpenRouter is unreachable, misconfigured, or cannot serve the model."""
 
 
 def _chat(messages, json_mode):
-    try:
-        from ollama import chat
+    if not OPENROUTER_API_KEY:
+        raise ModelUnavailable("OPENROUTER_API_KEY is not configured.")
 
-        response = chat(
-            model=LLM_MODEL,
-            messages=messages,
-            format="json" if json_mode else "",
-            options={"temperature": 0},  # same question -> same query
-            keep_alive=KEEP_ALIVE,
-        )
-    except Exception as error:  # connection refused, model not found, ...
-        raise ModelUnavailable(str(error)) from error
-    return response["message"]["content"]
+    payload = {
+        "model": LLM_MODEL,
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": 1200,
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
+    request = Request(
+        OPENROUTER_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json",
+            "X-Title": "Hisaab",
+        },
+        method="POST",
+    )
+
+    try:
+        with urlopen(request, timeout=60) as response:
+            body = response.read()
+    except HTTPError as error:
+        try:
+            detail = json.loads(error.read()).get("error", {}).get("message", "")
+        except (json.JSONDecodeError, AttributeError, UnicodeDecodeError):
+            detail = ""
+        suffix = f": {detail[:240]}" if detail else ""
+        raise ModelUnavailable(f"OpenRouter returned HTTP {error.code}{suffix}") from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ModelUnavailable(f"Could not reach OpenRouter: {error}") from error
+
+    try:
+        data = json.loads(body)
+        content = data["choices"][0]["message"]["content"]
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError, UnicodeDecodeError) as error:
+        raise ModelUnavailable("OpenRouter returned an unexpected response.") from error
+    if not isinstance(content, str) or not content.strip():
+        raise ModelUnavailable("OpenRouter returned an empty response.")
+    return content
 
 
 def chat_json(system, user):
-    """Ask for a JSON object. Returns a dict (raises ValueError if not JSON)."""
+    """Ask for a JSON object. Raises ValueError if the response is not JSON."""
     text = _chat(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
         json_mode=True,
@@ -61,8 +82,13 @@ def chat_text(prompt):
 
 
 def unavailable_message():
+    if not OPENROUTER_API_KEY:
+        return (
+            "The AI assistant is not available because an OpenRouter API key is "
+            "not configured. Add "
+            "OPENROUTER_API_KEY to the backend .env file, then restart the backend."
+        )
     return (
-        "The AI assistant is not available right now. Make sure Ollama is "
-        f"running and the model '{LLM_MODEL}' is installed "
-        f"(ollama pull {LLM_MODEL})."
+        "OpenRouter could not complete this request. Check the API key, account "
+        "credits or spend limit, and the configured model."
     )

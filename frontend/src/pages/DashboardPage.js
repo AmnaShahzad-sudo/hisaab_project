@@ -117,7 +117,7 @@ function DashboardPage({
       {
         data: Object.values(charts?.sales_over_time || {}),
         borderColor: PALETTE[0],
-        backgroundColor: "rgba(83, 74, 183, 0.08)",
+        backgroundColor: "rgba(35, 78, 112, 0.08)",
         fill: true,
         tension: 0.35,
         pointRadius: 3,
@@ -214,12 +214,6 @@ function DashboardPage({
               </ChartCard>
             )}
 
-            <ChartCard title="Forecast" subtitle="Coming soon">
-              <div className="placeholder">
-                <i className="ti ti-trending-up" aria-hidden="true" />
-                <p>Next weeks' sales, compared against simple baselines.</p>
-              </div>
-            </ChartCard>
           </div>
 
           {!has("sales_over_time") && !has("sales_by_product") && !has("quantity_by_product") && (

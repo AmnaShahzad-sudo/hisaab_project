@@ -1,0 +1,80 @@
+import io
+import json
+from urllib.error import HTTPError
+
+import pytest
+
+import llm
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def test_chat_sends_json_mode_request_to_openrouter(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append((request, timeout))
+        return FakeResponse(
+            b'{"choices":[{"message":{"content":"{\\"sql\\":\\"SELECT 1\\"}"}}]}'
+        )
+
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "urlopen", fake_urlopen)
+
+    result = llm._chat(
+        [{"role": "user", "content": "query"}],
+        json_mode=True,
+    )
+
+    request, timeout = calls[0]
+    payload = json.loads(request.data)
+    assert result == '{"sql":"SELECT 1"}'
+    assert request.full_url == llm.OPENROUTER_URL
+    assert request.get_header("Authorization") == "Bearer test-key"
+    assert request.get_header("Content-type") == "application/json"
+    assert payload["model"] == llm.LLM_MODEL
+    assert payload["response_format"] == {"type": "json_object"}
+    assert timeout == 60
+
+
+def test_missing_openrouter_key_fails_before_network_request(monkeypatch):
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "")
+    monkeypatch.setattr(
+        llm, "urlopen", lambda *_args, **_kwargs: pytest.fail("unexpected request")
+    )
+
+    with pytest.raises(llm.ModelUnavailable, match="OPENROUTER_API_KEY"):
+        llm.chat_text("hello")
+
+
+def test_openrouter_http_error_does_not_expose_api_key(monkeypatch):
+    def fail_request(request, timeout):
+        raise HTTPError(
+            request.full_url,
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b'{"error":{"message":"Invalid API key"}}'),
+        )
+
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "private-test-key")
+    monkeypatch.setattr(llm, "urlopen", fail_request)
+
+    with pytest.raises(llm.ModelUnavailable) as error:
+        llm.chat_text("hello")
+
+    assert "HTTP 401" in str(error.value)
+    assert "Invalid API key" in str(error.value)
+    assert "private-test-key" not in str(error.value)
