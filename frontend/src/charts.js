@@ -29,18 +29,18 @@ ChartJS.register(
 ChartJS.defaults.font.family =
   "Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
 ChartJS.defaults.font.size = 12;
-ChartJS.defaults.color = "#6b7280";
-ChartJS.defaults.plugins.tooltip.backgroundColor = "#1f2937";
+ChartJS.defaults.color = "#647487";
+ChartJS.defaults.plugins.tooltip.backgroundColor = "#193d5c";
 ChartJS.defaults.plugins.tooltip.padding = 10;
 ChartJS.defaults.plugins.tooltip.cornerRadius = 8;
 ChartJS.defaults.maintainAspectRatio = false;
 
 export const PALETTE = [
-  "#534AB7", "#1D9E75", "#D85A30", "#7F77DD", "#EF9F27",
-  "#378ADD", "#D4537E", "#5DCAA5", "#888780", "#AFA9EC",
+  "#234E70", "#4C7898", "#D99735", "#2B796C", "#7895AA",
+  "#B86E3B", "#44617D", "#9EAFB9", "#6F8A83", "#C0A16B",
 ];
 
-const grid = { color: "#eef0f4", drawTicks: false };
+const grid = { color: "#edf1f5", drawTicks: false };
 const noGrid = { display: false };
 
 export const moneyAxis = {

@@ -5,7 +5,7 @@ pandas
 openpyxl
 sqlalchemy
 sqlglot
-ollama
+python-dotenv
 # tests
 pytest
 httpx

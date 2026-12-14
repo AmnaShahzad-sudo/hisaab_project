@@ -20,7 +20,7 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 | R05 | Automatic dashboards | ✅ Done (anomaly flags still open) | Dashboard page |
 | R06 | Plain-language questions via a validated query | ✅ Done (no "recommendation" or chart in answers yet) | `copilot.py`, `nl2sql.py` |
 | R07 | Trace: data slice, time range, calculation, confidence | 🟡 Partly: calculation, SQL, rows, filter shown; **confidence score missing** | Chat "How was this calculated?" |
-| R08 | Forecasts vs naïve baseline | ⏳ Not started (placeholder card on Dashboard) | Dawar |
+| R08 | Forecasts vs naïve baseline | 🟡 Initial prototype: daily/weekly/monthly forecasts, chat answers, rolling comparison, Excel export; seasonal models and benchmark still open | `backend/forecasting.py`, Forecast page |
 | R09 | Export cleaned data | 🟡 CSV done; Excel (.xlsx) export missing | Data page |
 | R10 | Answers in ~10 s | 🟡 Rules instant; SQL answers 10–20 s on a laptop CPU (see §7) | `llm.py` |
 | R11 | Auth + per-user isolation | ⏳ Part 2 | — |
@@ -47,14 +47,14 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 | #4 | Redesign: sidebar app (Dashboard, Data, Ask Hisaab), KPI cards with change vs previous period, drag-and-drop upload |
 | #5 | Copilot → validated SQL (sqlglot, read-only, private table, self-correction), results table + SQL in chat, gold question set + accuracy script |
 
-48 automated tests, all passing (`cd backend; python -m pytest`).
+55 automated tests, all passing (`cd backend; python -m pytest`).
 
 ### Next: 5 → 20 Dec
 
 | When | Dawar | Amna | Areesha |
 |---|---|---|---|
-| **5–10 Dec** | `/forecast` endpoint: daily/weekly revenue, naïve + moving-average/linear forecast for the next 7 days, MAPE vs naïve on the last weeks (`backend/forecasting.py`, tests) | Collect 15–30 register photos (with consent); hand-type 5 of them into CSV as ground truth; try Tesseract + a local vision model (e.g. `ollama pull llama3.2-vision`) | Grow gold set to 30 questions over 2–3 sample files; README screenshots; start design doc (architecture diagram, DB schema) |
-| **11–15 Dec** | Forecast page (sidebar "Forecast"): chart with history + forecast, error vs naïve shown honestly; Excel (.xlsx) export | `POST /ocr` → grid `{rows: [[{text, confidence}]]}`; "Scan register" page showing the grid with low-confidence cells coloured; "Save as dataset" sends it through upload → mapping → cleaning | Survey analysis charts (Q4, Q8, Q11–Q13) for the report; optional: confidence score = agreement of 3 generated queries |
+| **5–10 Dec** | ✅ `/forecast`: daily/weekly/monthly revenue, naïve + moving-average/linear models, rolling validation | Collect 15–30 register photos (with consent); hand-type 5 of them into CSV as ground truth; try Tesseract + a local vision model (e.g. `ollama pull llama3.2-vision`) | Grow gold set to 30 questions over 2–3 sample files; README screenshots; start design doc (architecture diagram, DB schema) |
+| **11–15 Dec** | ✅ Forecast page, history + forecast chart, chat forecast answers, honest baseline comparison, Excel export; benchmark and seasonal models remain open | `POST /ocr` → grid `{rows: [[{text, confidence}]]}`; "Scan register" page showing the grid with low-confidence cells coloured; "Save as dataset" sends it through upload → mapping → cleaning | Survey analysis charts (Q4, Q8, Q11–Q13) for the report; optional: confidence score = agreement of 3 generated queries |
 | **16–17 Dec** | Feature freeze, bug fixes, merge everything | OCR accuracy on the 5 labelled photos (cell exact match, CER) | Run eval on 30 questions; numbers into the report |
 | **18–19 Dec** | **All:** slides, demo script, rehearsal on one laptop with Ollama warmed up, backup screen recording | | |
 | **20 Dec** | **Evaluation** | | |
@@ -64,7 +64,7 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 - [x] Column-mapping screen and cleaning change log visible in the UI
 - [x] Copilot: rule answers correct and traced; NL2SQL answers extra questions with SQL shown
 - [x] README so anyone can run it
-- [ ] Simple forecast working, with error vs naïve shown
+- [x] Initial forecast working, with error vs naïve shown (benchmark target still open)
 - [ ] OCR prototype: photo → table on sample registers, with first accuracy numbers
 - [ ] Gold question set at 30, accuracy reported
 - [ ] Survey analysis charts, design doc, slides, demo script
@@ -155,10 +155,11 @@ Pipeline in `nl2sql.py`:
 
 Start the **100-question gold set now** (question, gold SQL, difficulty, type) — it is both your test suite and your RQ2 evidence.
 
-### Step 6 · Forecasting (R08) — Dawar — ⏳ next
-- Aggregate revenue/quantity per day or week from the semantic layer.
-- Models: naive, seasonal-naive, Holt-Winters (ETS), ARIMA (`statsmodels`). Rolling-origin evaluation; report MAPE + MASE vs. baselines; pick the best per series.
-- Fewer than 2 seasonal cycles → documented fallback (e.g. naive/mean) and say so in the UI.
+### Step 6 · Forecasting (R08) — initial prototype delivered; benchmark and advanced models open
+- Revenue is aggregated per day, week, or month from the standardized semantic layer; filters are shared with the dashboard.
+- Implemented: naive, moving-average, and linear-trend forecasts; rolling one-step evaluation reports MAE, MAPE, and MASE against the naive baseline; insufficient history falls back to naive and is called out in the UI.
+- Forecast page includes history + forecast, model selection, and Excel export. Forecast-related chat questions are answered from this calculation without requiring Ollama.
+- Remaining: seasonal-naive, Holt-Winters (ETS), ARIMA (`statsmodels`), and a benchmark showing whether a model beats the baseline across suitable datasets.
 
 ### Step 7 · Register OCR + review screen (R02, R03) — Amna — ⏳ next
 - `ocr.py`: OpenCV deskew → contrast → ruled-line detection → cell crops.

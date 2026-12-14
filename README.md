@@ -30,13 +30,27 @@ npm start
 
 Opens http://localhost:5173.
 
-**Copilot AI (for questions beyond the built-in rules):** install
-[Ollama](https://ollama.com), then `ollama pull llama3.1`. To use another
-model, set `HISAAB_LLM_MODEL` (e.g. `qwen2.5-coder:7b`) before starting the
-backend. Rule questions (totals, best product, top customers, ...) work
-without Ollama.
+**Copilot AI (for questions beyond the built-in rules):** Hisaab uses
+[OpenRouter](https://openrouter.ai/) for hosted model requests. Copy
+`.env.example` to `.env`, then add your key from
+<https://openrouter.ai/settings/keys> to `OPENROUTER_API_KEY`:
 
-**NL-to-SQL accuracy (RQ2)**, needs Ollama, from the repository root:
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+Restart the backend after saving the key. The default model is
+`openai/gpt-4o-mini`; change `HISAAB_LLM_MODEL` in `.env` to select another
+model available through OpenRouter.
+
+The API key is read by the backend only; never put it in frontend code or
+commit `.env`. Requests that need a language model send the question and
+relevant dataset context to OpenRouter. Review OpenRouter's privacy terms and
+current model pricing, and configure an account spending limit. Built-in
+analytics and forecast questions work without a model API key.
+
+**NL-to-SQL accuracy (RQ2)**, needs a valid OpenRouter key, from the repository root:
 
 ```powershell
 python backend/eval/eval_nl2sql.py
@@ -88,6 +102,7 @@ Sales = the amount column if there is one, otherwise quantity × unit price.
 | POST | `/datasets/{id}/clean` | Clean and log changes |
 | GET | `/datasets/{id}/cleaning-log` | Every change cleaning made |
 | GET | `/analytics` · `/charts` · `/preview` · `/data-quality` | Dashboard data (`?dataset_id=`, default latest) |
+| GET | `/forecast` · `/forecast/export` | Forecast revenue and export the result as Excel |
 | POST | `/copilot?question=...&dataset_id=` | Ask a question |
 | GET | `/download-cleaned-data?dataset_id=` | Cleaned CSV |
 | DELETE | `/datasets/{id}` | Delete a dataset |

@@ -10,6 +10,7 @@ import { toParams } from "./format";
 import ChatPage from "./pages/ChatPage";
 import DashboardPage from "./pages/DashboardPage";
 import DataPage from "./pages/DataPage";
+import ForecastPage from "./pages/ForecastPage";
 import useChat from "./useChat";
 import "./app.css";
 
@@ -249,6 +250,16 @@ function App() {
             chat={chat}
             filterText={analytics && analytics.filter}
             onClearFilters={() => setFilters(EMPTY_FILTERS)}
+          />
+        )}
+
+        {page === "forecast" && (
+          <ForecastPage
+            {...shared}
+            filterOptions={filterOptions}
+            filters={filters}
+            onFiltersChange={setFilters}
+            loaded={loaded}
           />
         )}
       </main>

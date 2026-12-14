@@ -11,16 +11,13 @@ uploaded dataset, so older frontend code keeps working.
 """
 
 import io
-import os
 import re
 import sys
-import threading
 from pathlib import Path
 
 # allow "import db" etc. whether started as backend.main or main
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from contextlib import asynccontextmanager
 from datetime import date
 from typing import Dict, Optional
 
@@ -31,21 +28,13 @@ from fastapi.responses import Response
 import analytics
 import copilot
 import db
-import llm
+import forecasting
 from cleaning import RULE_LABELS, clean_dataset
 from ingest import IngestError, read_upload
 from parsing import is_blank
 from schema_detect import ROLE_LABELS, ROLES, detect_roles
 
-@asynccontextmanager
-async def lifespan(_app):
-    # load the local AI model in the background (set HISAAB_WARMUP=0 to skip)
-    if os.getenv("HISAAB_WARMUP", "1") != "0":
-        threading.Thread(target=llm.warm_up, daemon=True).start()
-    yield
-
-
-app = FastAPI(title="Hisaab API", lifespan=lifespan)
+app = FastAPI(title="Hisaab API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -419,6 +408,48 @@ def chart_data(dataset_id: Optional[int] = None, filters: Filters = Depends()):
         "filter": applied,
         **analytics.charts(s),
     }
+
+
+def _forecast_result(dataset_id, filters, grain, horizon, model):
+    dataset, source, s = _standardized(dataset_id)
+    filtered, applied = filters.apply(s)
+    try:
+        result = forecasting.forecast(
+            filtered, dataset["id"], source, grain, horizon, model, applied
+        )
+    except ValueError as error:
+        raise HTTPException(400, str(error))
+    return dataset, result
+
+
+@app.get("/forecast")
+def forecast_endpoint(
+    dataset_id: Optional[int] = None,
+    grain: str = Query("day"),
+    horizon: int = Query(7, ge=1, le=30),
+    model: str = Query("best"),
+    filters: Filters = Depends(),
+):
+    _, result = _forecast_result(dataset_id, filters, grain, horizon, model)
+    return result
+
+
+@app.get("/forecast/export")
+def export_forecast(
+    dataset_id: Optional[int] = None,
+    grain: str = Query("day"),
+    horizon: int = Query(7, ge=1, le=30),
+    model: str = Query("best"),
+    filters: Filters = Depends(),
+):
+    dataset, result = _forecast_result(dataset_id, filters, grain, horizon, model)
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", dataset["name"])
+    filename = f"forecast_{name}_{grain}.xlsx"
+    return Response(
+        content=forecasting.export_xlsx(result),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/copilot")

@@ -6,6 +6,7 @@ export const SUGGESTIONS = [
   "Which product made the most money?",
   "Which customer bought the most?",
   "What is the average price?",
+  "When will my sales increase?",
 ];
 
 // Messages + input box. Used inside the floating window and the full page.
@@ -169,6 +170,13 @@ function Message({ message }) {
         <span className="badge success">
           <i className="ti ti-database-search" aria-hidden="true" /> Calculated
           with a checked query on your data
+        </span>
+      )}
+
+      {message.source === "forecast" && (
+        <span className="badge success">
+          <i className="ti ti-chart-line" aria-hidden="true" /> Forecast estimate
+          from your data
         </span>
       )}
 
