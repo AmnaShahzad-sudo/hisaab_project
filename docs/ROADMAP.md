@@ -7,7 +7,7 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 
 ## 0. Progress — updated 5 Dec 2026
 
-**Part 1 (due 20 Dec): about two-thirds done.** The data pipeline, dashboard, UI and Copilot are built and merged (PRs #1–#5). Still open: forecast, OCR prototype, and the report/demo material. **15 days left.**
+**Part 1 (due 20 Dec): about two-thirds done.** The data pipeline, dashboard, Copilot and forecasts are built. Still open: the OCR prototype, survey charts and the demo rehearsal. Status on 17 Dec, **3 days left.**
 
 ### Proposal requirements
 
@@ -20,8 +20,8 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 | R05 | Automatic dashboards | ✅ Done (anomaly flags still open) | Dashboard page |
 | R06 | Plain-language questions via a validated query | ✅ Done (no "recommendation" or chart in answers yet) | `copilot.py`, `nl2sql.py` |
 | R07 | Trace: data slice, time range, calculation, confidence | 🟡 Partly: calculation, SQL, rows, filter shown; **confidence score missing** | Chat "How was this calculated?" |
-| R08 | Forecasts vs naïve baseline | 🟡 Initial prototype: daily/weekly/monthly forecasts, chat answers, rolling comparison, Excel export; seasonal models and benchmark still open | `backend/forecasting.py`, Forecast page |
-| R09 | Export cleaned data | 🟡 CSV done; Excel (.xlsx) export missing | Data page |
+| R08 | Forecasts vs naïve baseline | ✅ Done for Part 1: daily/weekly/monthly, per product or category, five models tested against naïve, chat answers, Excel export; ARIMA and a larger benchmark still open | `backend/forecasting.py`, Forecast page |
+| R09 | Export cleaned data | ✅ Done: Excel (with the cleaning log) and CSV | Data page |
 | R10 | Answers in ~10 s | 🟡 Rules instant; SQL answers 10–20 s on a laptop CPU (see §7) | `llm.py` |
 | R11 | Auth + per-user isolation | ⏳ Part 2 | — |
 | R12 | Usable without training (SUS ≥ 70) | ⏳ Part 2 pilot | — |
@@ -31,10 +31,10 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 
 | Target | Now |
 |---|---|
-| NL-to-SQL execution accuracy ≥ 80% on 100+ questions | **12/12 (100%)** on 12 questions — `python backend/eval/eval_nl2sql.py`; needs 30 by 20 Dec, 100 in Part 2 |
+| NL-to-SQL execution accuracy ≥ 80% on 100+ questions | **29/30 (97%)** on 30 questions over 3 sample files (llama3.1), for the SQL step alone and for the whole Copilot, see `docs/eval/`; 100 questions in Part 2 |
 | OCR cell accuracy ≥ 90% | not measured yet |
-| Forecast beats naïve / seasonal-naïve | not measured yet |
-| Response time < 10 s | rules instant; SQL median 15.5 s (CPU) |
+| Forecast beats naïve / seasonal-naïve | Daily sales in `online_store_orders.xlsx`, 14 test days: average error Rs. 3,353 (exponential smoothing) vs Rs. 4,421 naïve and Rs. 4,164 seasonal-naïve. On the two small sample files naïve is not beaten. Larger data needed |
+| Response time < 10 s | rules instant; median 15.7 s over the 30 questions with llama3.1 on a laptop CPU, so this target is not met locally |
 | SUS ≥ 70 with 10+ users | Part 2 |
 
 ### Done so far (merged into `main`)
@@ -47,7 +47,7 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 | #4 | Redesign: sidebar app (Dashboard, Data, Ask Hisaab), KPI cards with change vs previous period, drag-and-drop upload |
 | #5 | Copilot → validated SQL (sqlglot, read-only, private table, self-correction), results table + SQL in chat, gold question set + accuracy script |
 
-55 automated tests, all passing (`cd backend; python -m pytest`).
+79 automated tests, all passing (`cd backend; python -m pytest`).
 
 ### Next: 5 → 20 Dec
 
@@ -66,8 +66,9 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 - [x] README so anyone can run it
 - [x] Initial forecast working, with error vs naïve shown (benchmark target still open)
 - [ ] OCR prototype: photo → table on sample registers, with first accuracy numbers
-- [ ] Gold question set at 30, accuracy reported
-- [ ] Survey analysis charts, design doc, slides, demo script
+- [x] Gold question set at 30, accuracy reported
+- [x] Design doc (`docs/DESIGN.md`) and interim slides (`docs/presentation/`)
+- [ ] Survey analysis charts, demo script
 
 **Demo tips:** start the backend 2–3 minutes early (it warms up the AI model); keep Ollama running; free port 8000; have the sample files from `data/samples/` ready; record a backup video of the full flow in case the laptop is slow on the day.
 
@@ -157,9 +158,9 @@ Start the **100-question gold set now** (question, gold SQL, difficulty, type) �
 
 ### Step 6 · Forecasting (R08) — initial prototype delivered; benchmark and advanced models open
 - Revenue is aggregated per day, week, or month from the standardized semantic layer; filters are shared with the dashboard.
-- Implemented: naive, moving-average, and linear-trend forecasts; rolling one-step evaluation reports MAE, MAPE, and MASE against the naive baseline; insufficient history falls back to naive and is called out in the UI.
+- Implemented: naive, seasonal-naive, moving-average, linear-trend and exponential-smoothing (Holt-Winters) forecasts; rolling one-step evaluation reports MAE, MAPE, and MASE against the naive baseline; insufficient history falls back to naive and is called out in the UI.
 - Forecast page includes history + forecast, model selection, and Excel export. Forecast-related chat questions are answered from this calculation without requiring Ollama.
-- Remaining: seasonal-naive, Holt-Winters (ETS), ARIMA (`statsmodels`), and a benchmark showing whether a model beats the baseline across suitable datasets.
+- Remaining: ARIMA (`statsmodels`) and a benchmark showing whether a model beats the baseline across suitable datasets.
 
 ### Step 7 · Register OCR + review screen (R02, R03) — Amna — ⏳ next
 - `ocr.py`: OpenCV deskew → contrast → ruled-line detection → cell crops.

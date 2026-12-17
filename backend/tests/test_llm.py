@@ -78,3 +78,30 @@ def test_openrouter_http_error_does_not_expose_api_key(monkeypatch):
     assert "HTTP 401" in str(error.value)
     assert "Invalid API key" in str(error.value)
     assert "private-test-key" not in str(error.value)
+
+
+def test_ollama_provider_stays_on_this_computer(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(request)
+        return FakeResponse(b'{"message":{"content":"{\\"sql\\":null}"}}')
+
+    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(llm, "urlopen", fake_urlopen)
+
+    assert llm.chat_json("system", "question") == {"sql": None}
+    assert [c.full_url for c in calls] == [llm.OLLAMA_URL]
+    assert json.loads(calls[0].data)["format"] == "json"
+
+
+def test_ollama_not_running_gives_a_helpful_message(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(llm, "urlopen", refuse)
+
+    with pytest.raises(llm.ModelUnavailable):
+        llm.chat_text("hello")
+    assert "Ollama" in llm.unavailable_message()

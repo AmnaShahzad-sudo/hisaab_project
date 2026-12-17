@@ -11,16 +11,20 @@ uploaded dataset, so older frontend code keeps working.
 """
 
 import io
+import os
 import re
 import sys
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 # allow "import db" etc. whether started as backend.main or main
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from datetime import date
-from typing import Dict, Optional
+from typing import Dict, Literal, Optional
 
+import pandas as pd
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -29,12 +33,24 @@ import analytics
 import copilot
 import db
 import forecasting
+import llm
 from cleaning import RULE_LABELS, clean_dataset
 from ingest import IngestError, read_upload
 from parsing import is_blank
 from schema_detect import ROLE_LABELS, ROLES, detect_roles
 
-app = FastAPI(title="Hisaab API")
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    # load slow parts in the background (HISAAB_WARMUP=0 skips this)
+    if os.getenv("HISAAB_WARMUP", "1") != "0":
+        for job in (forecasting.warm_up, llm.warm_up):
+            threading.Thread(target=job, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Hisaab API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -261,15 +277,46 @@ def cleaning_log(
     return {"total": total, "entries": entries}
 
 
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _cleaned_workbook(df, log):
+    """Excel file: the cleaned rows, plus every change cleaning made."""
+    changes = pd.DataFrame(log)
+    if not changes.empty:
+        changes["rule"] = changes["rule"].map(lambda r: RULE_LABELS.get(r, r))
+        changes = changes.drop(columns=["id", "dataset_id"], errors="ignore")
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Cleaned data", index=False)
+        changes.to_excel(writer, sheet_name="Cleaning log", index=False)
+        for sheet in writer.sheets.values():
+            for row in sheet.iter_rows():
+                for cell in row:
+                    if cell.data_type == "f":  # user text like "=1+1" stays text
+                        cell.data_type = "s"
+    return buffer.getvalue()
+
+
 @app.get("/download-cleaned-data")
-def download_cleaned_data(dataset_id: Optional[int] = None):
+def download_cleaned_data(
+    dataset_id: Optional[int] = None, format: Literal["csv", "xlsx"] = "csv",
+):
     dataset = resolve_dataset(dataset_id)
     if not dataset["is_cleaned"]:
         raise HTTPException(400, "Please clean the data first.")
     df = db.load_frame(db.clean_table(dataset["id"]))
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", dataset["name"])
+    if format == "xlsx":
+        _, log = db.get_cleaning_log(dataset["id"], 100_000, 0)
+        return Response(
+            content=_cleaned_workbook(df, log),
+            media_type=XLSX_TYPE,
+            headers={"Content-Disposition": f'attachment; filename="cleaned_{name}.xlsx"'},
+        )
     buffer = io.StringIO()
     df.to_csv(buffer, index=False)
-    filename = f"cleaned_{dataset['name']}.csv"
+    filename = f"cleaned_{name}.csv"
     return Response(
         content=buffer.getvalue().encode("utf-8-sig"),  # BOM: opens in Excel
         media_type="text/csv",
@@ -413,9 +460,15 @@ def chart_data(dataset_id: Optional[int] = None, filters: Filters = Depends()):
 def _forecast_result(dataset_id, filters, grain, horizon, model):
     dataset, source, s = _standardized(dataset_id)
     filtered, applied = filters.apply(s)
+    data_end = None  # last day the data covers, before any product filter
+    if s.has("date") and s.frame["date"].notna().any():
+        data_end = s.frame["date"].max()
+        if filters.end:
+            data_end = min(data_end, pd.Timestamp(filters.end))
     try:
         result = forecasting.forecast(
-            filtered, dataset["id"], source, grain, horizon, model, applied
+            filtered, dataset["id"], source, grain, horizon, model, applied,
+            data_end=data_end,
         )
     except ValueError as error:
         raise HTTPException(400, str(error))
@@ -447,7 +500,7 @@ def export_forecast(
     filename = f"forecast_{name}_{grain}.xlsx"
     return Response(
         content=forecasting.export_xlsx(result),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        media_type=XLSX_TYPE,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
