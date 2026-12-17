@@ -31,24 +31,36 @@ npm start
 Opens http://localhost:5173.
 
 **Copilot AI (for questions beyond the built-in rules).** Totals, best products
-and forecasts work without any AI model. For other questions pick one:
+and forecasts work without any AI model. Other questions are tried in this order,
+skipping a hosted one without a key:
 
 | | Set-up | Speed | Where your data goes |
 |---|---|---|---|
-| **OpenRouter** (hosted) | Copy `.env.example` to `.env`, add a key from <https://openrouter.ai/settings/keys> | Depends on the model | The question, column names, product/customer names and three example rows are sent to OpenRouter |
-| **Ollama** (your computer) | Install [Ollama](https://ollama.com), then `ollama pull llama3.1` | About 17 s per answer on a laptop without a GPU | Nothing leaves the computer |
+| 1. **Groq** (hosted) | Copy `.env.example` to `.env`, add a key from <https://console.groq.com/keys> | About 1 s per answer | The question, column names, product/customer names and three example rows are sent to Groq |
+| 2. **OpenRouter** (hosted) | Add a key from <https://openrouter.ai/settings/keys> to `.env` | Depends on the model | The same data is sent to OpenRouter |
+| 3. **Ollama** (your computer) | Install [Ollama](https://ollama.com), then `ollama pull llama3.1` | About 17 s per answer on a laptop without a GPU | Nothing leaves the computer |
 
-With a key in `.env` Hisaab uses OpenRouter (default model `openai/gpt-4o-mini`),
-without one it uses Ollama. Set `HISAAB_LLM_PROVIDER=ollama` to stay local even
-with a key. Restart the backend after changing `.env`, never commit that file,
-and set a spending limit on the OpenRouter account.
+If one fails (no internet, rate limit, no credit), Hisaab moves to the next by
+itself. Set `HISAAB_LLM_PROVIDER` to `groq`, `openrouter` or `ollama` to use only
+that one; `ollama` keeps all data on the computer even when keys are set. Restart
+the backend after changing `.env`, never commit that file, and set a spending
+limit on any account that has credit.
 
 **Copilot accuracy (RQ2)**, from the repository root:
 
 ```powershell
 python backend/eval/eval_nl2sql.py               # the SQL step only
 python backend/eval/eval_nl2sql.py --mode full   # the whole Copilot, rules included
+python backend/eval/eval_nl2sql.py --pause 15    # for hosted models with a rate limit
 ```
+
+The script scores only the first provider in use; set `HISAAB_LLM_PROVIDER` to
+choose one. SQL step, 30 questions, 17 Dec 2026 for Groq:
+
+| Model | Correct | Median time |
+|---|---|---|
+| Groq `openai/gpt-oss-120b` | 30/30 | 0.8 s |
+| Ollama `llama3.1` | 29/30 | 16.6 s |
 
 Results so far are in `docs/eval/`. Questions and gold SQL live in `backend/eval/gold_questions.json`.
 

@@ -92,4 +92,4 @@ still open.
 |---|---|---|
 | Plotly charts | Chart.js | Already in the first prototype and covers the current charts |
 | PostgreSQL | SQLite | The proposal allows SQLite for the prototype |
-| Cloud LLM API | OpenRouter or a local Ollama model | The proposal's risk table asks for an open-source fallback |
+| Cloud LLM API | Groq, then OpenRouter, then a local Ollama model | The proposal's risk table asks for an open-source fallback |
