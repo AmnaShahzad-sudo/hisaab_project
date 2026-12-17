@@ -87,7 +87,7 @@ def test_ollama_provider_stays_on_this_computer(monkeypatch):
         calls.append(request)
         return FakeResponse(b'{"message":{"content":"{\\"sql\\":null}"}}')
 
-    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(llm, "CHAIN", ["ollama"])
     monkeypatch.setattr(llm, "urlopen", fake_urlopen)
 
     assert llm.chat_json("system", "question") == {"sql": None}
@@ -99,7 +99,7 @@ def test_ollama_not_running_gives_a_helpful_message(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise ConnectionRefusedError("refused")
 
-    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(llm, "CHAIN", ["ollama"])
     monkeypatch.setattr(llm, "urlopen", refuse)
 
     with pytest.raises(llm.ModelUnavailable):
@@ -107,23 +107,58 @@ def test_ollama_not_running_gives_a_helpful_message(monkeypatch):
     assert "Ollama" in llm.unavailable_message()
 
 
-def _openrouter_down(request, timeout):
-    if request.full_url == llm.OPENROUTER_URL:
-        raise HTTPError(request.full_url, 402, "No credit", {}, io.BytesIO(b"{}"))
-    assert json.loads(request.data)["model"] == llm.OLLAMA_MODEL
-    return FakeResponse(b'{"message":{"content":"from ollama"}}')
+ANSWERS = {
+    "groq": b'{"choices":[{"message":{"content":"from groq"}}]}',
+    "openrouter": b'{"choices":[{"message":{"content":"from openrouter"}}]}',
+    "ollama": b'{"message":{"content":"from ollama"}}',
+}
 
 
-def test_failed_openrouter_call_falls_back_to_ollama(monkeypatch):
-    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(llm, "FALLBACK", True)
-    monkeypatch.setattr(llm, "urlopen", _openrouter_down)
-    assert llm.chat_text("hello") == "from ollama"
+def _providers(monkeypatch, chain, down):
+    """Fake all three providers; the ones in `down` refuse. Returns the calls."""
+    urls = {llm.GROQ_URL: "groq", llm.OPENROUTER_URL: "openrouter", llm.OLLAMA_URL: "ollama"}
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        provider = urls[request.full_url]
+        calls.append(provider)
+        assert json.loads(request.data)["model"] == llm.MODELS[provider]
+        if provider != "ollama":
+            assert request.get_header("Authorization") == f"Bearer {provider}-key"
+        if provider in down:
+            raise HTTPError(request.full_url, 429, "Limit", {}, io.BytesIO(b"{}"))
+        return FakeResponse(ANSWERS[provider])
+
+    monkeypatch.setattr(llm, "GROQ_API_KEY", "groq-key")
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "openrouter-key")
+    monkeypatch.setattr(llm, "CHAIN", chain)
+    monkeypatch.setattr(llm, "urlopen", fake_urlopen)
+    return calls
 
 
-def test_no_fallback_when_openrouter_is_chosen_explicitly(monkeypatch):
-    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(llm, "FALLBACK", False)
-    monkeypatch.setattr(llm, "urlopen", _openrouter_down)
-    with pytest.raises(llm.ModelUnavailable, match="402"):
+@pytest.mark.parametrize(
+    "down, answered_by",
+    [([], "groq"), (["groq"], "openrouter"), (["groq", "openrouter"], "ollama")],
+)
+def test_providers_are_tried_in_order(monkeypatch, down, answered_by):
+    order = ["groq", "openrouter", "ollama"]
+    calls = _providers(monkeypatch, order, down)
+    assert llm.chat_text("hello") == f"from {answered_by}"
+    assert calls == order[: len(down) + 1]
+
+
+def test_no_fallback_when_one_provider_is_chosen(monkeypatch):
+    calls = _providers(monkeypatch, ["groq"], ["groq"])
+    with pytest.raises(llm.ModelUnavailable, match="Groq returned HTTP 429"):
         llm.chat_text("hello")
+    assert calls == ["groq"]
+
+
+def test_provider_chain_skips_missing_keys():
+    assert llm.provider_chain("", "g", "o") == ["groq", "openrouter", "ollama"]
+    assert llm.provider_chain("", "g", "") == ["groq", "ollama"]
+    assert llm.provider_chain("", "", "o") == ["openrouter", "ollama"]
+    assert llm.provider_chain("", "", "") == ["ollama"]
+    assert llm.provider_chain("ollama", "g", "o") == ["ollama"]
+    with pytest.raises(RuntimeError):
+        llm.provider_chain("grok", "g", "o")

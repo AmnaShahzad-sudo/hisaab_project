@@ -69,8 +69,11 @@ def main():
     parser.add_argument("--mode", choices=["sql", "full"], default="sql",
                         help="sql = NL-to-SQL only; full = Copilot (rules, then SQL)")
     parser.add_argument("--out", help="write per-question results to this CSV")
+    parser.add_argument("--pause", type=float, default=0,
+                        help="seconds to wait between questions, for hosted models with "
+                             "a rate limit; also retries a busy model (not timed)")
     args = parser.parse_args()
-    llm.FALLBACK = False  # one score must come from one model
+    llm.CHAIN = llm.CHAIN[:1]  # one score must come from one model
 
     gold = json.loads(Path(args.gold).read_text(encoding="utf-8"))
     datasets = {}  # path -> (standardized data, sqlite connection)
@@ -82,22 +85,29 @@ def main():
             datasets[path] = (s, nl2sql.build_database(s)[0])
         return path, *datasets[path]
 
-    print(f"Model: {llm.LLM_MODEL} ({llm.PROVIDER}) · mode: {args.mode} · {len(gold['questions'])} questions\n")
+    print(f"Model: {llm.LLM_MODEL} ({llm.CHAIN[0]}) · mode: {args.mode} · {len(gold['questions'])} questions\n")
     results = []
     for q in gold["questions"]:
         path, s, conn = dataset_for(q)
         expected = conn.execute(q["gold_sql"]).fetchall()
         ordered = "order by" in q["gold_sql"].lower() and "limit 1" not in q["gold_sql"].lower()
 
-        start = time.time()
-        try:
-            if args.mode == "sql":
-                answer = nl2sql.answer_with_sql(q["question"], s)
-            else:
-                answer = copilot.answer(q["question"], s)
-        except llm.ModelUnavailable as error:
-            print(f"Model not available: {error}")
-            return 1
+        if results:
+            time.sleep(args.pause)
+        tries = 4 if args.pause else 1
+        for attempt in range(1, tries + 1):
+            start = time.time()
+            try:
+                if args.mode == "sql":
+                    answer = nl2sql.answer_with_sql(q["question"], s)
+                else:
+                    answer = copilot.answer(q["question"], s)
+                break
+            except llm.ModelUnavailable as error:
+                print(f"Model not available: {error}", flush=True)
+                if attempt == tries:
+                    return 1
+                time.sleep(30 * attempt)
         seconds = time.time() - start
 
         predicted_sql = (answer or {}).get("sql")

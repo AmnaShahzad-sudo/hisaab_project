@@ -31,7 +31,7 @@ register photo / messy CSV → cleaned data → dynamic dashboards + forecasts �
 
 | Target | Now |
 |---|---|
-| NL-to-SQL execution accuracy ≥ 80% on 100+ questions | **29/30 (97%)** on 30 questions over 3 sample files (llama3.1), for the SQL step alone and for the whole Copilot, see `docs/eval/`; 100 questions in Part 2 |
+| NL-to-SQL execution accuracy ≥ 80% on 100+ questions | **30/30** with Groq (gpt-oss-120b, SQL step) and **29/30 (97%)** with local llama3.1 (SQL step alone and whole Copilot) on 30 questions over 3 sample files, see `docs/eval/`; 100 questions in Part 2 |
 | OCR cell accuracy ≥ 90% | not measured yet |
 | Forecast beats naïve / seasonal-naïve | Daily sales in `online_store_orders.xlsx`, 14 test days: average error Rs. 3,353 (exponential smoothing) vs Rs. 4,421 naïve and Rs. 4,164 seasonal-naïve. On the two small sample files naïve is not beaten. Larger data needed |
 | Response time < 10 s | rules instant; median 15.7 s over the 30 questions with llama3.1 on a laptop CPU, so this target is not met locally |
