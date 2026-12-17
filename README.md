@@ -38,8 +38,9 @@ and forecasts work without any AI model. For other questions pick one:
 | **OpenRouter** (hosted) | Copy `.env.example` to `.env`, add a key from <https://openrouter.ai/settings/keys> | Depends on the model | The question, column names, product/customer names and three example rows are sent to OpenRouter |
 | **Ollama** (your computer) | Install [Ollama](https://ollama.com), then `ollama pull llama3.1` | About 17 s per answer on a laptop without a GPU | Nothing leaves the computer |
 
-With a key in `.env` Hisaab uses OpenRouter (default model `openai/gpt-4o-mini`),
-without one it uses Ollama. Set `HISAAB_LLM_PROVIDER=ollama` to stay local even
+With a key in `.env` Hisaab uses OpenRouter (default model `openai/gpt-4o-mini`)
+and switches to Ollama by itself if a call fails (no internet, no credit).
+Without a key it uses Ollama. Set `HISAAB_LLM_PROVIDER=ollama` to stay local even
 with a key. Restart the backend after changing `.env`, never commit that file,
 and set a spending limit on the OpenRouter account.
 

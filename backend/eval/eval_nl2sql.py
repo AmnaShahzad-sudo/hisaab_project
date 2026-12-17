@@ -70,6 +70,7 @@ def main():
                         help="sql = NL-to-SQL only; full = Copilot (rules, then SQL)")
     parser.add_argument("--out", help="write per-question results to this CSV")
     args = parser.parse_args()
+    llm.FALLBACK = False  # one score must come from one model
 
     gold = json.loads(Path(args.gold).read_text(encoding="utf-8"))
     datasets = {}  # path -> (standardized data, sqlite connection)

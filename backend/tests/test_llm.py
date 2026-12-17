@@ -46,7 +46,7 @@ def test_chat_sends_json_mode_request_to_openrouter(monkeypatch):
     assert request.get_header("Content-type") == "application/json"
     assert payload["model"] == llm.LLM_MODEL
     assert payload["response_format"] == {"type": "json_object"}
-    assert timeout == 60
+    assert timeout == 30
 
 
 def test_missing_openrouter_key_fails_before_network_request(monkeypatch):
@@ -105,3 +105,25 @@ def test_ollama_not_running_gives_a_helpful_message(monkeypatch):
     with pytest.raises(llm.ModelUnavailable):
         llm.chat_text("hello")
     assert "Ollama" in llm.unavailable_message()
+
+
+def _openrouter_down(request, timeout):
+    if request.full_url == llm.OPENROUTER_URL:
+        raise HTTPError(request.full_url, 402, "No credit", {}, io.BytesIO(b"{}"))
+    assert json.loads(request.data)["model"] == llm.OLLAMA_MODEL
+    return FakeResponse(b'{"message":{"content":"from ollama"}}')
+
+
+def test_failed_openrouter_call_falls_back_to_ollama(monkeypatch):
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "FALLBACK", True)
+    monkeypatch.setattr(llm, "urlopen", _openrouter_down)
+    assert llm.chat_text("hello") == "from ollama"
+
+
+def test_no_fallback_when_openrouter_is_chosen_explicitly(monkeypatch):
+    monkeypatch.setattr(llm, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "FALLBACK", False)
+    monkeypatch.setattr(llm, "urlopen", _openrouter_down)
+    with pytest.raises(llm.ModelUnavailable, match="402"):
+        llm.chat_text("hello")
