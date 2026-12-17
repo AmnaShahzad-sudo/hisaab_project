@@ -1,4 +1,15 @@
-"""OpenRouter client for Hisaab's language-model requests."""
+"""
+The one place Hisaab talks to a language model.
+
+Two providers:
+- openrouter: hosted models, fast, needs OPENROUTER_API_KEY. The question and
+  a description of the data (column names, product and customer names, three
+  example rows) leave the computer.
+- ollama: a model on this computer, slower, nothing leaves it.
+
+HISAAB_LLM_PROVIDER picks one. Without it, OpenRouter is used when a key is
+set and Ollama otherwise. A failed OpenRouter call never switches provider.
+"""
 
 import json
 import os
@@ -9,16 +20,68 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-LLM_MODEL = os.getenv("HISAAB_LLM_MODEL", "openai/gpt-4o-mini")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/") + "/api/chat"
+# keep the local model in memory: loading it takes 1-2 minutes without a GPU
+OLLAMA_KEEP_ALIVE = "30m"
+
+PROVIDER = os.getenv("HISAAB_LLM_PROVIDER", "").strip().lower() or (
+    "openrouter" if OPENROUTER_API_KEY else "ollama"
+)
+if PROVIDER not in ("openrouter", "ollama"):
+    raise RuntimeError("HISAAB_LLM_PROVIDER must be 'openrouter' or 'ollama'.")
+
+LLM_MODEL = (
+    os.getenv("HISAAB_LLM_MODEL", "openai/gpt-4o-mini")
+    if PROVIDER == "openrouter"
+    else os.getenv("HISAAB_OLLAMA_MODEL", "llama3.1")
+)
 
 
 class ModelUnavailable(RuntimeError):
-    """OpenRouter is unreachable, misconfigured, or cannot serve the model."""
+    """The provider is unreachable, misconfigured, or cannot serve the model."""
+
+
+def warm_up():
+    """Load the local model in the background so the first question is faster."""
+    if PROVIDER == "ollama":
+        try:
+            _chat_ollama([{"role": "user", "content": "ok"}], json_mode=False)
+        except ModelUnavailable:
+            pass  # Ollama is not running: rules and forecasts still work
 
 
 def _chat(messages, json_mode):
+    if PROVIDER == "ollama":
+        return _chat_ollama(messages, json_mode)
+    return _chat_openrouter(messages, json_mode)
+
+
+def _chat_ollama(messages, json_mode):
+    payload = {
+        "model": LLM_MODEL,
+        "messages": messages,
+        "stream": False,
+        "options": {"temperature": 0},
+        "keep_alive": OLLAMA_KEEP_ALIVE,
+    }
+    if json_mode:
+        payload["format"] = "json"
+    request = Request(
+        OLLAMA_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=300) as response:
+            return json.loads(response.read())["message"]["content"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ModelUnavailable(f"Ollama could not answer: {error}") from error
+
+
+def _chat_openrouter(messages, json_mode):
     if not OPENROUTER_API_KEY:
         raise ModelUnavailable("OPENROUTER_API_KEY is not configured.")
 
@@ -82,6 +145,12 @@ def chat_text(prompt):
 
 
 def unavailable_message():
+    if PROVIDER == "ollama":
+        return (
+            "The AI assistant is not available. Start Ollama and make sure the "
+            f"model is installed (ollama pull {LLM_MODEL}), or add "
+            "OPENROUTER_API_KEY to the .env file and restart the backend."
+        )
     if not OPENROUTER_API_KEY:
         return (
             "The AI assistant is not available because an OpenRouter API key is "

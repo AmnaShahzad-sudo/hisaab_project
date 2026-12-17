@@ -1,60 +1,137 @@
-"""Revenue forecasting and rolling-origin evaluation."""
+"""Sales forecasting and rolling-origin evaluation."""
 
 import io
+import warnings
 
 import numpy as np
 import pandas as pd
 
 
-MODELS = ("naive", "moving_average", "linear_trend")
+MODELS = (
+    "naive", "seasonal_naive", "moving_average", "linear_trend",
+    "exponential_smoothing",
+)
 MODEL_LABELS = {
     "naive": "Naive baseline",
+    "seasonal_naive": "Seasonal naive",
     "moving_average": "Moving average",
     "linear_trend": "Linear trend",
+    "exponential_smoothing": "Exponential smoothing",
 }
+MEASURE_LABELS = {"revenue": "revenue", "quantity": "units"}
+WINDOW = {"day": 7, "week": 4, "month": 3}
+# periods in one seasonal cycle: a week of days, a year of weeks or months
+SEASON = {"day": 7, "week": 52, "month": 12}
+# a final week/month counts as complete once this share of its days is covered
+COMPLETE_SHARE = 0.85
 
 
-def _series(s, grain):
-    if not s.has("date", "revenue"):
-        raise ValueError("Forecasting needs both date and revenue columns.")
-
-    frame = s.frame[["date", "revenue"]].copy()
-    frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
-    frame["revenue"] = pd.to_numeric(frame["revenue"], errors="coerce")
-    frame = frame.dropna(subset=["date", "revenue"])
-    frame = frame[np.isfinite(frame["revenue"])]
-    if frame.empty:
-        raise ValueError("No rows have both a valid date and revenue value.")
-
+def _period_start(dates, grain):
     if grain == "day":
-        frame["period"] = frame["date"].dt.normalize()
-        frequency = "D"
-    elif grain == "week":
-        frame["period"] = frame["date"].dt.to_period("W-SUN").dt.start_time
-        frequency = "W-MON"
-    else:
-        frame["period"] = frame["date"].dt.to_period("M").dt.start_time
-        frequency = "MS"
-
-    grouped = frame.groupby("period")["revenue"].sum().sort_index()
-    periods = pd.date_range(grouped.index.min(), grouped.index.max(), freq=frequency)
-    return grouped.reindex(periods, fill_value=0).astype(float)
+        return dates.dt.normalize()
+    rule = "W-SUN" if grain == "week" else "M"
+    return dates.dt.to_period(rule).dt.start_time
 
 
-def _predict(values, horizon, model, window):
+def _series(s, grain, measure="revenue", data_end=None):
+    """
+    One value per period, with periods without sales as 0.
+
+    data_end is the last day the whole dataset covers. A product whose last
+    sale was weeks earlier then gets its zero periods up to that day, and a
+    half-finished final week or month can be recognised.
+
+    Returns (series, start of the dropped incomplete period or None).
+    """
+    if not s.has("date", measure):
+        raise ValueError(
+            f"Forecasting needs both date and {MEASURE_LABELS[measure]} columns."
+        )
+
+    frame = s.frame[["date", measure]].copy()
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
+    frame[measure] = pd.to_numeric(frame[measure], errors="coerce")
+    frame = frame.dropna(subset=["date", measure])
+    frame = frame[np.isfinite(frame[measure])]
+    if frame.empty:
+        raise ValueError(
+            f"No rows have both a valid date and {MEASURE_LABELS[measure]} value."
+        )
+
+    last_day = frame["date"].max().normalize()
+    if data_end is not None:
+        last_day = max(last_day, pd.Timestamp(data_end).normalize())
+
+    frame["period"] = _period_start(frame["date"], grain)
+    frequency = {"day": "D", "week": "W-MON", "month": "MS"}[grain]
+    last_period = _period_start(pd.Series([last_day]), grain).iloc[0]
+    grouped = frame.groupby("period")[measure].sum().sort_index()
+    periods = pd.date_range(grouped.index.min(), last_period, freq=frequency)
+    series = grouped.reindex(periods, fill_value=0).astype(float)
+
+    if grain != "day" and len(series) >= 2:
+        length = 7 if grain == "week" else last_period.days_in_month
+        covered = (last_day - last_period).days + 1
+        if covered / length < COMPLETE_SHARE:
+            return series.iloc[:-1], last_period
+    return series, None
+
+
+def warm_up():
+    """Import the statistics library early; the first import takes seconds."""
+    import statsmodels.tsa.holtwinters  # noqa: F401
+
+
+def _smooth(values, horizon, season):
+    """Holt-Winters with two full cycles of history, simple smoothing otherwise."""
+    from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
+    seasonal = "add" if len(values) >= 2 * season else None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # convergence notes on tiny series
+        fit = ExponentialSmoothing(
+            values, trend=None, seasonal=seasonal,
+            seasonal_periods=season if seasonal else None,
+            initialization_method="estimated",
+        ).fit()
+        predicted = np.asarray(fit.forecast(horizon), dtype=float)
+    if not np.isfinite(predicted).all():
+        raise ValueError("exponential smoothing did not converge")
+    return predicted
+
+
+def _can_fit(model, count, grain):
+    if model == "seasonal_naive":
+        return count >= SEASON[grain]
+    if model == "exponential_smoothing":
+        return count >= 4
+    return count >= 1
+
+
+def _predict(values, horizon, model, window, season=7):
     values = np.asarray(values, dtype=float)
     if not len(values):
         return np.zeros(horizon, dtype=float)
     if model == "naive" or len(values) < 2:
-        return np.full(horizon, values[-1], dtype=float)
-    if model == "moving_average":
-        return np.full(horizon, values[-window:].mean(), dtype=float)
-    if model == "linear_trend":
+        predicted = np.full(horizon, values[-1], dtype=float)
+    elif model == "seasonal_naive":
+        cycle = values[-season:]
+        predicted = np.array([cycle[i % len(cycle)] for i in range(horizon)])
+    elif model == "moving_average":
+        predicted = np.full(horizon, values[-window:].mean(), dtype=float)
+    elif model == "linear_trend":
         x = np.arange(len(values), dtype=float)
         slope, intercept = np.polyfit(x, values, 1)
         future_x = np.arange(len(values), len(values) + horizon, dtype=float)
-        return intercept + slope * future_x
-    raise ValueError(f"Unknown forecast model: {model}")
+        predicted = intercept + slope * future_x
+    elif model == "exponential_smoothing":
+        try:
+            predicted = _smooth(values, horizon, season)
+        except (ValueError, np.linalg.LinAlgError):
+            predicted = np.full(horizon, values[-window:].mean(), dtype=float)
+    else:
+        raise ValueError(f"Unknown forecast model: {model}")
+    return np.maximum(predicted, 0)  # sales cannot be negative
 
 
 def _metric_values(actual, predicted, scale):
@@ -76,29 +153,32 @@ def _metric_values(actual, predicted, scale):
 
 def _evaluate(values, grain):
     count = len(values)
-    window = {"day": 7, "week": 4, "month": 3}[grain]
+    window, season = WINDOW[grain], SEASON[grain]
     test_limit = min(14 if grain == "day" else 8, max(1, count // 4))
     first_origin = max(min(3, max(count - 1, 0)), count - test_limit)
     origins = range(first_origin, count) if count > 1 else range(0)
-    actual, predictions = [], {model: [] for model in MODELS}
+    # only models that can be fitted at every test point are compared
+    usable = [m for m in MODELS if _can_fit(m, first_origin, grain)]
+    actual, predictions = [], {model: [] for model in usable}
 
     for origin in origins:
         train = values[:origin]
         actual.append(values[origin])
-        for model in MODELS:
-            predictions[model].append(_predict(train, 1, model, window)[0])
+        for model in usable:
+            predictions[model].append(_predict(train, 1, model, window, season)[0])
 
     scale_values = values[:first_origin]
     scale = float(np.abs(np.diff(scale_values)).mean()) if len(scale_values) > 1 else 0
     metrics = {
         model: _metric_values(actual, predictions[model], scale)
+        if model in usable else {"mae": None, "mape": None, "mase": None}
         for model in MODELS
     }
     test_points = len(actual)
     minimum_history = {"day": 8, "week": 12, "month": 12}[grain]
     enough_history = count >= minimum_history and test_points >= 3
     best_model = (
-        min(MODELS, key=lambda model: metrics[model]["mae"])
+        min(usable, key=lambda model: metrics[model]["mae"])
         if enough_history
         else "naive"
     )
@@ -111,17 +191,24 @@ def _evaluate(values, grain):
     }
 
 
-def forecast(s, dataset_id, source, grain="day", horizon=7, model="best", filter_text=None):
+def forecast(s, dataset_id, source, grain="day", horizon=7, model="best",
+             filter_text=None, measure="revenue", data_end=None):
     if grain not in ("day", "week", "month"):
         raise ValueError("Grain must be 'day', 'week', or 'month'.")
     if model not in (*MODELS, "best"):
-        raise ValueError("Choose best, naive, moving_average, or linear_trend.")
+        raise ValueError("Choose best, " + ", ".join(MODELS[:-1]) + f", or {MODELS[-1]}.")
 
-    values = _series(s, grain)
+    values, partial = _series(s, grain, measure, data_end)
+    if model != "best" and not _can_fit(model, len(values), grain):
+        raise ValueError(
+            f"{MODEL_LABELS[model]} needs more history than this data has "
+            f"({len(values)} {grain}{'' if len(values) == 1 else 's'})."
+        )
     evaluation = _evaluate(values.to_numpy(), grain)
     selected_model = evaluation["best_model"] if model == "best" else model
-    window = {"day": 7, "week": 4, "month": 3}[grain]
-    predictions = _predict(values.to_numpy(), horizon, selected_model, window)
+    predictions = _predict(
+        values.to_numpy(), horizon, selected_model, WINDOW[grain], SEASON[grain]
+    )
     if grain == "month":
         future_periods = pd.date_range(
             values.index[-1] + pd.offsets.MonthBegin(1),
@@ -164,6 +251,12 @@ def forecast(s, dataset_id, source, grain="day", horizon=7, model="best", filter
             f"{MODEL_LABELS[evaluation['best_model']]} based on recent validation."
         )
 
+    if partial is not None:
+        note += (
+            f" The last {grain} in your data (from {partial.strftime('%d %b %Y')}) is "
+            "not complete, so it is forecast instead of being used as history."
+        )
+
     return {
         "dataset_id": dataset_id,
         "source": source,
@@ -172,10 +265,12 @@ def forecast(s, dataset_id, source, grain="day", horizon=7, model="best", filter
         "model": selected_model,
         "model_label": MODEL_LABELS[selected_model],
         "best_model": evaluation["best_model"],
+        "measure": measure,
         "revenue_formula": s.revenue_formula,
         "filter": filter_text,
         "period_start": values.index[0].strftime("%Y-%m-%d"),
         "period_end": values.index[-1].strftime("%Y-%m-%d"),
+        "incomplete_period": partial.strftime("%Y-%m-%d") if partial is not None else None,
         "history": history,
         "forecast": future,
         "evaluation": {

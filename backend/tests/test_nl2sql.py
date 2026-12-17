@@ -169,3 +169,23 @@ def test_rules_still_answer_first(client, khata, monkeypatch):
     calls = fake_model(monkeypatch, {"sql": "SELECT 1", "explanation": "x"})
     r = ask(client, khata, "What are my total sales?")
     assert r["source"] == "rule" and calls == []
+
+
+@pytest.mark.parametrize("question", [
+    "How much did each customer spend on Clothing, highest first?",
+    "Which customer spent the most on Clothing?",
+    "Total sales for Clothing",
+    "Top customers by number of orders",
+    "Clothing sales in September 2026",
+])
+def test_rules_never_drop_a_condition(client, sample, monkeypatch, question):
+    """These need SQL: a shortcut rule would silently ignore part of them."""
+    import copilot
+
+    monkeypatch.setattr(copilot.nl2sql, "answer_with_sql",
+                        lambda *_a, **_k: {"source": "sql", "answer": "checked"})
+    dataset_id = client.post("/upload", files={
+        "file": ("shop.xlsx", sample("online_store_orders.xlsx"))}).json()["id"]
+    reply = client.post("/copilot", params={
+        "dataset_id": dataset_id, "question": question}).json()
+    assert reply["source"] == "sql"

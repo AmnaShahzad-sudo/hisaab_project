@@ -14,9 +14,8 @@ any file whose columns were detected, whatever they are called.
 """
 
 import re
-from datetime import datetime
 
-import forecasting
+import forecast_chat
 import llm
 import nl2sql
 from llm import LLM_MODEL  # noqa: F401  (kept for older imports)
@@ -113,120 +112,8 @@ def answer(question, s, filter_text=None):
     def has_any(words):
         return any(word in q for word in words)
 
-    asks_forecast = has_any(["forecast", "predict", "projection", "projected"])
-    asks_future = has_any(["next ", "future", "upcoming", "will ", "expected"])
-    asks_sales = has_any(["sales", "revenue", "income", "sell", "money"])
-    asks_increase = has_any(["increase", "rise", "grow", "go up", "higher"])
-
-    if asks_forecast or (asks_future and asks_sales):
-        match = re.search(
-            r"\bnext\s+(\d+)\s+(days?|weeks?|months?|years?)\b", q
-        )
-        if match:
-            count, unit = int(match.group(1)), match.group(2)
-            if unit.startswith("year"):
-                grain, horizon = "month", min(count * 12, 30)
-            elif unit.startswith("month"):
-                grain, horizon = "month", min(count, 30)
-            elif unit.startswith("week"):
-                grain, horizon = "week", min(count, 30)
-            else:
-                grain, horizon = "day", min(count, 30)
-        elif "year" in q or asks_increase:
-            grain, horizon = "month", 12
-        elif "month" in q:
-            grain, horizon = "month", 1
-        elif "week" in q:
-            grain, horizon = "week", 1
-        else:
-            grain, horizon = "day", 7
-
-        try:
-            result = forecasting.forecast(
-                s, None, "copilot", grain, horizon, "best", filter_text
-            )
-        except ValueError as error:
-            return reply(
-                f"I can't forecast sales from this dataset: {error}",
-                "Forecasting requires valid date and revenue/amount columns.",
-            )
-
-        latest = result["history"][-1]
-        latest_amount = latest["actual"]
-        period_unit = {"day": "day", "week": "week", "month": "month"}[grain]
-        period_label = {"day": "daily", "week": "weekly", "month": "monthly"}[grain]
-        periods_text = f"{horizon} {period_unit}{'' if horizon == 1 else 's'}"
-        metrics = result["evaluation"]["metrics"]
-        chosen = metrics[result["model"]]
-        naive = metrics["naive"]
-        if chosen["mape"] is None or naive["mape"] is None:
-            validation = "MAPE unavailable for the recent validation periods"
-        else:
-            validation = (
-                f"recent one-step MAPE {chosen['mape']}% vs. "
-                f"{naive['mape']}% for the naive baseline"
-            )
-        calculation = (
-            f"{result['model_label']} model over {periods_text} ({period_label} periods); "
-            f"{validation}. Revenue is based on {sales_calc}."
-        )
-        if filter_text:
-            calculation += f" Filter: {filter_text}."
-
-        if not result["evaluation"]["enough_history"]:
-            history_count = len(result["history"])
-            history_unit = period_unit if history_count == 1 else f"{period_unit}s"
-            answer_text = (
-                f"I only have {history_count} {history_unit} of history, which isn't "
-                f"enough to reliably say when sales will increase. The naive baseline "
-                f"holds the latest period near Rs. {latest_amount:,.0f} per "
-                f"{period_unit} for the next {periods_text}. More history would "
-                "make this forecast more useful."
-            )
-        elif asks_increase:
-            increases = [
-                point for point in result["forecast"]
-                if point["value"] > latest_amount
-            ]
-            if increases:
-                first = increases[0]
-                projected_date = datetime.strptime(
-                    first["period"], "%Y-%m-%d"
-                )
-                if grain == "month":
-                    date_label = projected_date.strftime("%B %Y")
-                elif grain == "week":
-                    date_label = f"the week of {projected_date.strftime('%d %b %Y')}"
-                else:
-                    date_label = projected_date.strftime("%d %b %Y")
-                answer_text = (
-                    f"The {result['model_label']} forecast first rises above the "
-                    f"latest period in {date_label}, to about Rs. {first['value']:,.0f} "
-                    f"(latest period: Rs. {latest_amount:,.0f})."
-                )
-            else:
-                answer_text = (
-                    f"The {result['model_label']} forecast does not rise above the "
-                    f"latest period's Rs. {latest_amount:,.0f} within the next "
-                    f"{periods_text}."
-                )
-        else:
-            total = sum(point["value"] for point in result["forecast"])
-            peak = max(result["forecast"], key=lambda point: point["value"])
-            peak_date = datetime.strptime(peak["period"], "%Y-%m-%d")
-            peak_label = peak_date.strftime("%B %Y") if grain == "month" else peak_date.strftime("%d %b %Y")
-            answer_text = (
-                f"Over the next {periods_text}, the forecast totals "
-                f"about Rs. {total:,.0f}. The highest projected period is "
-                f"{peak_label} at Rs. {peak['value']:,.0f}."
-            )
-
-        return {
-            "question": question,
-            "answer": answer_text,
-            "calculation": calculation,
-            "source": "forecast",
-        }
+    if forecast_chat.is_forecast_question(question):
+        return forecast_chat.answer(question, s, filter_text)
 
     qty_by_product = summary.get("quantity_by_product", {})
     sales_by_product = summary.get("sales_by_product", {})
@@ -265,8 +152,20 @@ def answer(question, s, filter_text=None):
                               " vs", "versus", "trend", "between", "list",
                               "top ", "show"])
 
+    # naming a category or a customer is also a condition the rules ignore
+    words = set(re.findall(r"\w+", q))
+    names_value = any(
+        set(re.findall(r"\w+", str(value).lower())) <= words
+        for role in ("category", "customer") if s.has(role)
+        for value in s.frame[role].dropna().unique()
+    )
+    asks_distinct = has_any(["different", "distinct", "unique", "average",
+                             "how many orders", "number of"])
+    plain = not (names_value or asks_distinct)
+
     # 1. Percentage share of one product
-    if asks_percent and product is not None and not (asks_customer or asks_time):
+    if (asks_percent and product is not None and plain
+            and not (asks_customer or asks_time)):
         if asks_money and not asks_quantity:
             if product not in sales_by_product or not summary.get("total_sales"):
                 return missing("sales amount (or quantity and price)")
@@ -291,16 +190,19 @@ def answer(question, s, filter_text=None):
 
     # 2. Sales for a specific month
     if (has_any(["sell", "sold", "sales", "revenue"]) and product is None
-            and not asks_customer):
-        for month, amount in summary.get("sales_by_month", {}).items():
-            if month.lower() in q:
-                return reply(
-                    f"Your total sales for {month} were Rs. {amount:,.0f}.",
-                    f"Sum of {sales_calc} for all rows dated in {month}.",
-                )
+            and plain and not (asks_customer or asks_breakdown or asks_quantity
+                               or asks_percent)):
+        named = [m for m in summary.get("sales_by_month", {}) if m.lower() in q]
+        if len(named) == 1:
+            month, amount = named[0], summary["sales_by_month"][named[0]]
+            return reply(
+                f"Your total sales for {month} were Rs. {amount:,.0f}.",
+                f"Sum of {sales_calc} for all rows dated in {month}.",
+            )
 
     # 3. One specific product
-    if product is not None and not (asks_customer or asks_time or asks_breakdown):
+    if (product is not None and plain
+            and not (asks_customer or asks_time or asks_breakdown or asks_percent)):
         if (asks_quantity or not asks_money) and product in qty_by_product:
             quantity = qty_by_product[product]
             return reply(
@@ -316,8 +218,10 @@ def answer(question, s, filter_text=None):
         return missing("quantity or sales amount for products")
 
     # 3b. Customers
-    if product is None and not asks_time and has_any(["customer", "client", "party", "buyer", "who bought",
-                "gahak", "grahak"]):
+    asks_each = has_any(["per ", "each", "every", "compare", " vs", "versus"])
+    if (product is None and plain and not (asks_time or asks_each or asks_quantity)
+            and has_any(["customer", "client", "party", "buyer", "who bought",
+                "gahak", "grahak"])):
         if "top_customer" not in summary:
             return missing("customer column with sales amounts")
         ranked = list(summary["sales_by_customer"].items())
@@ -343,7 +247,7 @@ def answer(question, s, filter_text=None):
 
     # rules 4-9 only for plain questions without extra conditions
     simple = not (asks_breakdown or asks_time or asks_customer
-                  or product is not None)
+                  or product is not None or names_value)
 
     # 4. Average price
     if simple and has_any(["average price", "average cost", "avg price", "mean price"]):

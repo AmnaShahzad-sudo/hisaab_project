@@ -5,6 +5,7 @@ pandas
 openpyxl
 sqlalchemy
 sqlglot
+statsmodels
 python-dotenv
 # tests
 pytest

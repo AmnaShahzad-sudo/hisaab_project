@@ -131,3 +131,26 @@ def test_errors_use_http_status(client, sample):
     ds = upload(client, sample, "test_sales.csv")
     assert client.get("/download-cleaned-data",
                       params={"dataset_id": ds["id"]}).status_code == 400
+
+
+def test_download_cleaned_data_as_excel_with_log(client):
+    import io
+
+    from openpyxl import load_workbook
+
+    body = b"Date,Item,Amount\n2026-01-01, tea ,100\n2026-01-02,=1+1,200\n"
+    dataset_id = client.post(
+        "/upload", files={"file": ("my sales.csv", body)}
+    ).json()["id"]
+    params = {"dataset_id": dataset_id, "format": "xlsx"}
+    assert client.get("/download-cleaned-data", params=params).status_code == 400
+    client.post(f"/datasets/{dataset_id}/clean")
+
+    response = client.get("/download-cleaned-data", params=params)
+    assert response.status_code == 200
+    assert "cleaned_my_sales.xlsx" in response.headers["content-disposition"]
+    book = load_workbook(io.BytesIO(response.content))
+    assert book.sheetnames == ["Cleaned data", "Cleaning log"]
+    assert book["Cleaned data"].max_row == 3
+    assert book["Cleaned data"]["B3"].data_type == "s"  # never a live formula
+    assert book["Cleaning log"].max_row > 1

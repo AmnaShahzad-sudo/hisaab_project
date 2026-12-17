@@ -9,8 +9,10 @@ import { longDate, money, shortDate, toParams } from "../format";
 
 const MODELS = [
   ["naive", "Naive baseline"],
+  ["seasonal_naive", "Seasonal naive"],
   ["moving_average", "Moving average"],
   ["linear_trend", "Linear trend"],
+  ["exponential_smoothing", "Exponential smoothing"],
 ];
 
 const PERIOD_LABELS = {
@@ -218,7 +220,9 @@ function ForecastPage({
           <div>
             <strong>Forecast unavailable</strong>
             <p>{error}</p>
-            <p>Check that the dataset has date and revenue/amount roles in Data → Columns.</p>
+            {error.includes("columns") && (
+              <p>Check that the dataset has date and revenue/amount roles in Data → Columns.</p>
+            )}
           </div>
           <button className="btn sm" onClick={() => onNavigate("data")}>Review columns</button>
         </div>
@@ -282,7 +286,7 @@ function ForecastPage({
                     return (
                       <tr key={key}>
                         <td>{label}</td>
-                        <td>{row.mae === null ? "—" : money(row.mae)}</td>
+                        <td>{row.mae === null ? "Needs more history" : money(row.mae)}</td>
                         <td>{row.mape === null ? "—" : `${row.mape}%`}</td>
                         <td>{row.mase === null ? "—" : row.mase}</td>
                         <td>

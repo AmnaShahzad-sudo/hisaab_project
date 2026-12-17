@@ -5,7 +5,7 @@ Hisaab work out what each column means, clean it with a full change log, and
 see a dashboard and ask questions about it.
 
 FYP, KSBL BS Computer Science 2026–27: Dawar Shariq, Amna Shahzad, Areesha Idrees.
-Plan and next steps: [docs/ROADMAP.md](docs/ROADMAP.md).
+Plan and next steps: [docs/ROADMAP.md](docs/ROADMAP.md) · Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run it
 
@@ -30,33 +30,27 @@ npm start
 
 Opens http://localhost:5173.
 
-**Copilot AI (for questions beyond the built-in rules):** Hisaab uses
-[OpenRouter](https://openrouter.ai/) for hosted model requests. Copy
-`.env.example` to `.env`, then add your key from
-<https://openrouter.ai/settings/keys> to `OPENROUTER_API_KEY`:
+**Copilot AI (for questions beyond the built-in rules).** Totals, best products
+and forecasts work without any AI model. For other questions pick one:
+
+| | Set-up | Speed | Where your data goes |
+|---|---|---|---|
+| **OpenRouter** (hosted) | Copy `.env.example` to `.env`, add a key from <https://openrouter.ai/settings/keys> | Depends on the model | The question, column names, product/customer names and three example rows are sent to OpenRouter |
+| **Ollama** (your computer) | Install [Ollama](https://ollama.com), then `ollama pull llama3.1` | About 17 s per answer on a laptop without a GPU | Nothing leaves the computer |
+
+With a key in `.env` Hisaab uses OpenRouter (default model `openai/gpt-4o-mini`),
+without one it uses Ollama. Set `HISAAB_LLM_PROVIDER=ollama` to stay local even
+with a key. Restart the backend after changing `.env`, never commit that file,
+and set a spending limit on the OpenRouter account.
+
+**Copilot accuracy (RQ2)**, from the repository root:
 
 ```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
+python backend/eval/eval_nl2sql.py               # the SQL step only
+python backend/eval/eval_nl2sql.py --mode full   # the whole Copilot, rules included
 ```
 
-Restart the backend after saving the key. The default model is
-`openai/gpt-4o-mini`; change `HISAAB_LLM_MODEL` in `.env` to select another
-model available through OpenRouter.
-
-The API key is read by the backend only; never put it in frontend code or
-commit `.env`. Requests that need a language model send the question and
-relevant dataset context to OpenRouter. Review OpenRouter's privacy terms and
-current model pricing, and configure an account spending limit. Built-in
-analytics and forecast questions work without a model API key.
-
-**NL-to-SQL accuracy (RQ2)**, needs a valid OpenRouter key, from the repository root:
-
-```powershell
-python backend/eval/eval_nl2sql.py
-```
-
-Questions and gold SQL live in `backend/eval/gold_questions.json`.
+Results so far are in `docs/eval/`. Questions and gold SQL live in `backend/eval/gold_questions.json`.
 
 **Tests:**
 
@@ -87,6 +81,8 @@ use    ─▶ analytics.py      dashboard numbers from roles (never fixed column
        ─▶ copilot.py        1) rules: instant, exact answers with "how it was calculated"
        ─▶ nl2sql.py         2) other questions: model writes SQL → sqlglot check (SELECT only,
                                one table) → read-only run → answer + SQL + result rows
+       ─▶ forecasting.py    five models tested against the naive baseline; the best one is used
+                            (forecast_chat.py answers "sugar sales next week?" with it)
 ```
 
 Roles: `date, product, category, quantity, unit_price, amount, customer, cost`.
@@ -104,7 +100,7 @@ Sales = the amount column if there is one, otherwise quantity × unit price.
 | GET | `/analytics` · `/charts` · `/preview` · `/data-quality` | Dashboard data (`?dataset_id=`, default latest) |
 | GET | `/forecast` · `/forecast/export` | Forecast revenue and export the result as Excel |
 | POST | `/copilot?question=...&dataset_id=` | Ask a question |
-| GET | `/download-cleaned-data?dataset_id=` | Cleaned CSV |
+| GET | `/download-cleaned-data?dataset_id=&format=csv\|xlsx` | Cleaned data; the Excel file also has the cleaning log |
 | DELETE | `/datasets/{id}` | Delete a dataset |
 
 Your uploads and the database live in `data/uploads/` and `data/hisaab.db`;

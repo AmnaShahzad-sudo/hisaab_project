@@ -105,14 +105,19 @@ function DataPage({
                 <i className={`ti ${busy === "clean" ? "ti-loader-2 spin" : "ti-wand"}`} aria-hidden="true" />
                 {dataset.is_cleaned ? "Clean again" : "Clean data"}
               </button>
-              <a
-                className={`btn ${dataset.is_cleaned ? "" : "disabled"}`}
-                href={dataset.is_cleaned ? api.url("/download-cleaned-data", { dataset_id: dataset.id }) : undefined}
-                aria-disabled={!dataset.is_cleaned}
-                title={dataset.is_cleaned ? "Download the cleaned file" : "Clean the data first"}
-              >
-                <i className="ti ti-download" aria-hidden="true" /> Download
-              </a>
+              {[["xlsx", "Excel"], ["csv", "CSV"]].map(([format, label]) => (
+                <a
+                  key={format}
+                  className={`btn ${dataset.is_cleaned ? "" : "disabled"}`}
+                  href={dataset.is_cleaned
+                    ? api.url("/download-cleaned-data", { dataset_id: dataset.id, format })
+                    : undefined}
+                  aria-disabled={!dataset.is_cleaned}
+                  title={dataset.is_cleaned ? `Download the cleaned data as ${label}` : "Clean the data first"}
+                >
+                  <i className="ti ti-download" aria-hidden="true" /> {label}
+                </a>
+              ))}
               <button className="btn danger-ghost" onClick={onDelete} aria-label="Delete dataset" title="Delete dataset">
                 <i className="ti ti-trash" aria-hidden="true" />
               </button>

@@ -1,7 +1,7 @@
 """
 Measure NL-to-SQL execution accuracy on the gold question set (RQ2).
 
-Run from the repository root (needs Ollama running):
+Run from the repository root (needs Ollama running or an OpenRouter key):
     python backend/eval/eval_nl2sql.py
     python backend/eval/eval_nl2sql.py --mode full     # rules first, then SQL
     python backend/eval/eval_nl2sql.py --out results.csv
@@ -15,6 +15,7 @@ order ignored; numbers compared after rounding to 2 decimals). This is the
 import argparse
 import csv
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,17 @@ def normalize(rows, ordered):
     return result if ordered else sorted(result)
 
 
+def rule_is_correct(text, expected):
+    """Rule answers are sentences: every value of the gold row must be in them."""
+    if len(expected) != 1:
+        return False
+    text = text.replace(",", "").lower()
+    return all(
+        re.search(rf"(?<![\w.]){re.escape(f'{v:.0f}' if isinstance(v, (int, float)) else str(v).lower())}(?!\w)", text)
+        for v in expected[0]
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gold", default=str(HERE / "gold_questions.json"))
@@ -60,12 +72,19 @@ def main():
     args = parser.parse_args()
 
     gold = json.loads(Path(args.gold).read_text(encoding="utf-8"))
-    s = load_dataset(ROOT / gold["dataset"])
-    conn, _ = nl2sql.build_database(s)
+    datasets = {}  # path -> (standardized data, sqlite connection)
 
-    print(f"Model: {llm.LLM_MODEL} · mode: {args.mode} · {len(gold['questions'])} questions\n")
+    def dataset_for(q):
+        path = q.get("dataset", gold["dataset"])
+        if path not in datasets:
+            s = load_dataset(ROOT / path)
+            datasets[path] = (s, nl2sql.build_database(s)[0])
+        return path, *datasets[path]
+
+    print(f"Model: {llm.LLM_MODEL} ({llm.PROVIDER}) · mode: {args.mode} · {len(gold['questions'])} questions\n")
     results = []
     for q in gold["questions"]:
+        path, s, conn = dataset_for(q)
         expected = conn.execute(q["gold_sql"]).fetchall()
         ordered = "order by" in q["gold_sql"].lower() and "limit 1" not in q["gold_sql"].lower()
 
@@ -85,17 +104,17 @@ def main():
             got = conn.execute(predicted_sql).fetchall()
             correct = normalize(got, ordered) == normalize(expected, ordered)
         elif answer and answer.get("source") == "rule" and args.mode == "full":
-            correct = None  # rule answers have no SQL; check by hand
+            correct = rule_is_correct(answer["answer"], expected)
         else:
             correct = False
 
-        mark = {True: "✓", False: "✗", None: "?"}[correct]
+        mark = "✓" if correct else "✗"
         print(f"{mark} [{q['difficulty']:<6}] {seconds:5.1f}s  {q['question']}")
         if correct is False:
             print(f"      gold:      {q['gold_sql']}")
             print(f"      predicted: {predicted_sql}")
         results.append({
-            "id": q["id"], "difficulty": q["difficulty"], "type": q["type"],
+            "id": q["id"], "dataset": Path(path).name, "difficulty": q["difficulty"], "type": q["type"],
             "question": q["question"], "correct": correct,
             "seconds": round(seconds, 1), "source": (answer or {}).get("source"),
             "gold_sql": q["gold_sql"], "predicted_sql": predicted_sql,
@@ -109,6 +128,9 @@ def main():
         group = [r for r in scored if r["difficulty"] == level]
         if group:
             print(f"  {level:<6} {sum(r['correct'] for r in group)}/{len(group)}")
+    for name in dict.fromkeys(r["dataset"] for r in scored):
+        group = [r for r in scored if r["dataset"] == name]
+        print(f"  {name:<26} {sum(r['correct'] for r in group)}/{len(group)}")
     print(f"Median time: {times[len(times) // 2]:.1f}s · slowest: {times[-1]:.1f}s")
 
     if args.out:
