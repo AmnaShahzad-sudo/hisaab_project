@@ -60,12 +60,19 @@ def main():
     args = parser.parse_args()
 
     gold = json.loads(Path(args.gold).read_text(encoding="utf-8"))
-    s = load_dataset(ROOT / gold["dataset"])
-    conn, _ = nl2sql.build_database(s)
+    datasets = {}  # path -> (standardized data, sqlite connection)
+
+    def dataset_for(q):
+        path = q.get("dataset", gold["dataset"])
+        if path not in datasets:
+            s = load_dataset(ROOT / path)
+            datasets[path] = (s, nl2sql.build_database(s)[0])
+        return path, *datasets[path]
 
     print(f"Model: {llm.LLM_MODEL} · mode: {args.mode} · {len(gold['questions'])} questions\n")
     results = []
     for q in gold["questions"]:
+        path, s, conn = dataset_for(q)
         expected = conn.execute(q["gold_sql"]).fetchall()
         ordered = "order by" in q["gold_sql"].lower() and "limit 1" not in q["gold_sql"].lower()
 
@@ -95,7 +102,7 @@ def main():
             print(f"      gold:      {q['gold_sql']}")
             print(f"      predicted: {predicted_sql}")
         results.append({
-            "id": q["id"], "difficulty": q["difficulty"], "type": q["type"],
+            "id": q["id"], "dataset": Path(path).name, "difficulty": q["difficulty"], "type": q["type"],
             "question": q["question"], "correct": correct,
             "seconds": round(seconds, 1), "source": (answer or {}).get("source"),
             "gold_sql": q["gold_sql"], "predicted_sql": predicted_sql,
@@ -109,6 +116,9 @@ def main():
         group = [r for r in scored if r["difficulty"] == level]
         if group:
             print(f"  {level:<6} {sum(r['correct'] for r in group)}/{len(group)}")
+    for name in dict.fromkeys(r["dataset"] for r in scored):
+        group = [r for r in scored if r["dataset"] == name]
+        print(f"  {name:<26} {sum(r['correct'] for r in group)}/{len(group)}")
     print(f"Median time: {times[len(times) // 2]:.1f}s · slowest: {times[-1]:.1f}s")
 
     if args.out:
